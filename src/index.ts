@@ -181,7 +181,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		state?.close(); state = undefined;
 		const root = join(agentDir, "mcp-events");
 		statePath = join(root, `${identity({ session: c.sessionManager.getSessionId(), file: c.sessionManager.getSessionFile() ?? null })}.json`);
-		pool = new ServerPool(new Map(), { cwd: c.cwd, version: VERSION, log });
+		pool = new ServerPool(new Map(), { cwd: c.cwd, agentDir, version: VERSION, log });
 		try {
 			const removed = cleanStaleLocks(root);
 			if (removed) log(`state: removed ${removed} stale lock file(s)`);
