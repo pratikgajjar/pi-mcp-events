@@ -159,7 +159,15 @@ export async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator
 	}
 }
 
+/** The server wants an OAuth sign-in that pi has not done, or that lapsed. */
 export class OAuthRequiredError extends Error {}
+
+/** Bearer tokens from pi's MCP sign-in (auth.ts PiOAuth). */
+export interface BearerSource {
+	readonly name: string;
+	token(): Promise<string | undefined>;
+	unauthorized(stale: string | undefined): Promise<string | undefined>;
+}
 
 export class HttpTransport implements Transport {
 	readonly kind = "http";
@@ -170,10 +178,13 @@ export class HttpTransport implements Transport {
 	private readonly aborts = new Set<AbortController>();
 	private readonly url: string;
 	private readonly headers: Record<string, string>;
+	private readonly auth?: BearerSource;
 
-	constructor(url: string, headers: Record<string, string> = {}) {
+	/** `auth` supplies the bearer when `headers` carry no Authorization of their own. */
+	constructor(url: string, headers: Record<string, string> = {}, auth?: BearerSource) {
 		this.url = url;
 		this.headers = headers;
+		this.auth = Object.keys(headers).some((k) => k.toLowerCase() === "authorization") ? undefined : auth;
 	}
 
 	async start(onMessage: (msg: RpcMessage) => void, onClose: (err?: Error) => void): Promise<void> {
@@ -200,16 +211,28 @@ export class HttpTransport implements Transport {
 		signal?.addEventListener("abort", onAbort, { once: true });
 		this.aborts.add(abort);
 		try {
-			const res = await fetch(this.url, {
-				method: "POST",
-				headers,
-				body: JSON.stringify(msg),
-				signal: abort.signal,
-			});
+			const body = JSON.stringify(msg);
+			const post = (token?: string) => {
+				if (token) headers.authorization = `Bearer ${token}`;
+				return fetch(this.url, { method: "POST", headers, body, signal: abort.signal });
+			};
+			let token = await this.auth?.token();
+			let res = await post(token);
+			if (res.status === 401 && this.auth) {
+				// Once: a token pi refreshed or re-signed meanwhile, or one refreshed here.
+				const fresh = await this.auth.unauthorized(token);
+				if (fresh && fresh !== token) {
+					await res.body?.cancel();
+					token = fresh;
+					res = await post(token);
+				}
+			}
 			const sid = res.headers.get("mcp-session-id");
 			if (sid) this.sessionId = sid;
 			if (res.status === 401) {
-				throw new OAuthRequiredError("HTTP 401: the server needs OAuth sign-in, which pi-mcp-events does not support");
+				await res.body?.cancel();
+				const name = this.auth?.name ?? "<server>";
+				throw new OAuthRequiredError(`HTTP 401: needs sign-in: run /mcp in pi (or pi mcp login ${name})`);
 			}
 			if (res.status === 404 && this.sessionId) {
 				const err = new Error("HTTP 404: the MCP session expired");

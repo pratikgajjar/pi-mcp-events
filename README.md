@@ -34,7 +34,8 @@ Or list subscriptions for every session in `~/.pi/agent/mcp-events.json`:
 - **Safe input:** event data reaches the model as untrusted data, never as your instruction.
 - **Replay:** per-session outboxes keep accepted events until Pi persists them. Crashes may replay duplicates. Delivery is not exactly-once.
 - **Bounds:** complete payloads arrive in pages. Disk quotas pause intake, never evict pending events. See [durability and recovery](./docs/durability.md).
-- **Not supported:** webhooks (a laptop has no public URL) and OAuth servers.
+- **OAuth:** a server pi signed in to (`/mcp`) works with pi's own token, refreshed as pi refreshes it. No second login.
+- **Not supported:** webhooks (a laptop has no public URL).
 
 ## Related projects
 

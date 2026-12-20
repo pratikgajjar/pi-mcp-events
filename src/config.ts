@@ -103,7 +103,8 @@ export function unsupportedReason(config: ServerConfig): string | undefined {
 	if (config.enabled === false) return "disabled";
 	if (config.type === "sse") return "SSE transport is not supported";
 	if (config.url) {
-		if (config.oauth || config.auth) return "OAuth or provider auth is not supported in v1";
+		// OAuth comes from pi's own sign-in (auth.ts); a /login provider token does not.
+		if (config.auth) return "provider auth (\"auth\") is not supported";
 		return undefined;
 	}
 	if (config.command) return undefined;

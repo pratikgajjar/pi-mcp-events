@@ -1,7 +1,8 @@
 // Server connections and the poll / push loops of SEP-3415.
 
 import { expandHome, resolveCwd, resolveRecord, type ServerConfig, type ServerEntry, type SubscriptionSpec, subscriptionKey, unsupportedReason } from "./config.ts";
-import { CLIENT_CAPABILITIES, EVENTS_EXTENSION, HttpTransport, McpClient, OAuthRequiredError, RpcError, type RpcMessage, StdioTransport, SUBSCRIPTION_ID, type Transport } from "./rpc.ts";
+import { PiOAuth } from "./auth.ts";
+import { CLIENT_CAPABILITIES, EVENTS_EXTENSION, HttpTransport, McpClient, RpcError, type RpcMessage, StdioTransport, SUBSCRIPTION_ID, type Transport } from "./rpc.ts";
 import type { StateStore } from "./state.ts";
 
 export interface EventDescriptor {
@@ -41,12 +42,16 @@ export class TerminalError extends Error {}
 /** The server changed the event's schema in place: list events again and resubscribe. */
 class SchemaChangedError extends Error {}
 
+// A missing sign-in is not terminal: the loop keeps retrying, and the next
+// attempt reads pi's credential again, so signing in through pi resumes it.
 function isTerminal(e: Error): boolean {
-	return e instanceof TerminalError || e instanceof OAuthRequiredError || (e instanceof RpcError && TERMINAL_CODES.has(e.code));
+	return e instanceof TerminalError || (e instanceof RpcError && TERMINAL_CODES.has(e.code));
 }
 
 export interface PoolOptions {
 	cwd: string;
+	/** Pi's agent directory, where its MCP sign-in keeps tokens (mcp-auth.json). */
+	agentDir?: string;
 	version: string;
 	log: (line: string) => void;
 	/** Build the transport for a server. Default: stdio or Streamable HTTP from its config. */
@@ -148,7 +153,10 @@ export class ServerPool {
 
 	private defaultTransport(entry: ServerEntry): Transport {
 		const config = this.connectionConfig(entry.name);
-		if (config.url) return new HttpTransport(config.url, config.headers ?? {});
+		if (config.url) {
+			const auth = this.opts.agentDir ? new PiOAuth(this.opts.agentDir, entry.name, config.url) : undefined;
+			return new HttpTransport(config.url, config.headers ?? {}, auth);
+		}
 		return new StdioTransport({
 			command: config.command!,
 			args: config.args,

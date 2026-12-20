@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0]
+
+- OAuth-protected MCP servers work: pi-mcp-events sends the token pi's own MCP sign-in stored in `mcp-auth.json`, refreshes it the way pi does under pi's refresh and file locks, and uses a token pi refreshed meanwhile instead of spending the refresh token twice. It never starts a sign-in.
+- Without a usable token, a subscription shows `needs sign-in: run /mcp in pi (or pi mcp login <name>)` and keeps retrying, so signing in through pi resumes it without a restart.
+- Servers with an `oauth` config are no longer skipped; `auth` (a `/login` provider token) still is.
+
 ## [0.1.2]
 
 - Fixed Pi startup failing with `session slots full` after many sessions. State, lock files and slots are now created only on the first subscription or when the session has saved state. Close removes its lock file and empty state.

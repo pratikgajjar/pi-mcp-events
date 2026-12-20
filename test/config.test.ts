@@ -51,10 +51,11 @@ test("mcp.json replaces a registered server with the same name, also across - an
 	assert.equal(servers.get("my_srv")?.config.command, "file");
 });
 
-test("unsupportedReason skips OAuth, disabled and SSE servers", () => {
+test("unsupportedReason skips provider auth, disabled and SSE servers; OAuth uses pi's sign-in", () => {
 	assert.equal(unsupportedReason({ command: "x" }), undefined);
 	assert.equal(unsupportedReason({ url: "https://x", headers: { Authorization: "Bearer y" } }), undefined);
-	assert.match(unsupportedReason({ url: "https://x", oauth: { clientId: "c" } }) ?? "", /OAuth/);
+	assert.equal(unsupportedReason({ url: "https://x", oauth: { clientId: "c" } }), undefined);
+	assert.match(unsupportedReason({ url: "https://x", auth: { provider: "github" } }) ?? "", /provider auth/);
 	assert.equal(unsupportedReason({ command: "x", enabled: false }), "disabled");
 	assert.match(unsupportedReason({ url: "https://x", type: "sse" }) ?? "", /SSE/);
 });
