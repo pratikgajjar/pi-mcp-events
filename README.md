@@ -95,8 +95,8 @@ a machine named `laptop-pi`), ending with the model's answer.
   needs `pi-mcp-adapter` 5.1.0+, which replaces pi's built-in MCP. Ours works
   with pi's built-in MCP.
 - [richardanaya/pi-mcp-extensions](https://github.com/richardanaya/pi-mcp-extensions):
-  events are one part of a larger set (skills, tasks, apps). Ours does events
-  only.
+  five separate packages (skills, tasks, apps, events, elicitations). Its
+  events package installs on its own with `pi install npm:pi-mcp-events`.
 
 ## License
 
