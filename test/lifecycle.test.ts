@@ -98,6 +98,8 @@ for (const mode of ["push", "poll"] as const) {
 		// Resume without releasing the held model: outbox replay alone reaches message_end.
 		const mid = await f.start({ sessionFile: a.ready.file, pauseBeforeAppend: true });
 		await waitFor(() => mid.messages.some((m) => m.type === "message_end"), 10000);
+		const step = (type: string) => mid.messages.findIndex((m) => m.type === type);
+		assert(step("discover") >= 0 && step("discover") < step("turn"), "a kept event started a turn before pi had its skills");
 		const boundary = mid.messages.find((m) => m.type === "message_end");
 		assert.equal(boundary.persisted, false, "real Pi message_end precedes append");
 		assert(f.snapshots()[0].pending.some((r: any) => r.id === boundary.receiptId));

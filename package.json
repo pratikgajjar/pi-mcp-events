@@ -1,6 +1,6 @@
 {
   "name": "@pratikgajjar/pi-mcp-events",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "pi extension: MCP Events (SEP-3415) for the MCP servers in pi's mcp.json. An event wakes the pi session.",
   "type": "module",
   "license": "MIT",
