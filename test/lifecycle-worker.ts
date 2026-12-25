@@ -17,6 +17,10 @@ const create: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, session
 			extensionFactories: [extension, (pi) => {
 				control = pi;
 				pi.registerProvider("fixture", { api: "openai-completions", baseUrl: model.baseUrl, apiKey: "local-only", models: [model] });
+				// Another extension's slow start: pi asks for skills only after it.
+				pi.on("session_start", () => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+				pi.on("resources_discover", () => send({ type: "discover" }));
+				pi.on("before_agent_start", () => send({ type: "turn" }));
 				pi.on("message_end", async (event, ctx) => {
 					if (event.message.role !== "custom" || event.message.customType !== "mcp-event") return;
 					const file = ctx.sessionManager.getSessionFile();

@@ -53,6 +53,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 	let tick: ReturnType<typeof setInterval> | undefined;
 	let inFlight: string | undefined;
 	let running = false;
+	let started = false;
 	let lastFailure = "";
 	let configRevision = 0;
 	const intents = () => state?.intents ?? [];
@@ -90,7 +91,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 	};
 
 	const pump = () => {
-		if (!running || !ctx || !state) return;
+		if (!running || !started || !ctx || !state) return;
 		try {
 			const done = persistedReceipts(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId(), state.pending);
 			state.acknowledge(done);
@@ -177,6 +178,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		const agentDir = getAgentDir();
 		logPath = join(agentDir, "mcp-events.log");
 		running = true;
+		started = false;
 		inFlight = undefined;
 		state?.close(); state = undefined;
 		const root = join(agentDir, "mcp-events");
@@ -205,6 +207,11 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		tick.unref();
 		pump();
 	});
+
+	// A page kept from before starts a turn as soon as it is sent. pi asks for skills last in a
+	// start, after every session_start handler, so a turn begun sooner reaches the model without
+	// the skills extensions add. setImmediate: pi takes in what the handlers return first.
+	pi.on("resources_discover", () => { setImmediate(() => { started = true; pump(); }); });
 
 	pi.on("mcp_servers_change", async () => reloadServers());
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1]
+
+- A page kept from before a restart waits until pi has asked extensions for their skills. It could start a turn before that, and the model got a prompt without those skills.
+
 ## [0.2.0]
 
 - OAuth-protected MCP servers work: pi-mcp-events sends the token pi's own MCP sign-in stored in `mcp-auth.json`, refreshes it the way pi does under pi's refresh and file locks, and uses a token pi refreshed meanwhile instead of spending the refresh token twice. It never starts a sign-in.
