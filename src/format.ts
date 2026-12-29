@@ -7,13 +7,43 @@ import type { EventOccurrence } from "./subscription.ts";
  * limits.inlineChars can raise or lower this.
  */
 export const inlineChars = 24 * 1024;
-export const previewChars = 512;
+export const previewChars = 400;
 export const getChars = 8 * 1024;
+export const previewHint = "… mcp_events_get for more";
 
 function safeJson(value: unknown): string { return (JSON.stringify(value ?? null) ?? "null").replace(/</g, "\\u003c"); }
 function attr(value: string): string { return value.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`); }
 const openTag = (server: string, event: string, e: EventOccurrence, extra = "") =>
 	`<mcp-event server="${attr(server)}" name="${attr(e.name ?? event)}" eventId="${attr(e.eventId)}" timestamp="${attr(e.timestamp ?? "")}"${extra}>`;
+
+export function formatSize(chars: number): string {
+	if (chars < 1024) return `${chars} B`;
+	const kb = chars / 1024;
+	return `${kb >= 10 ? kb.toFixed(0) : kb.toFixed(1)} KB`;
+}
+
+/** Top-level shape only: scalars that fit, and a count or size for large arrays and objects. */
+export function shapePreview(data: unknown, budget = previewChars): string {
+	if (data == null || typeof data !== "object") {
+		const text = safeJson(data);
+		return text.length <= budget ? text : `${text.slice(0, Math.max(0, budget - 1))}…`;
+	}
+	const shape: Record<string, unknown> = Array.isArray(data) ? { items: `[${data.length} items]` } : {};
+	if (!Array.isArray(data)) {
+		for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+			if (value == null || typeof value === "number" || typeof value === "boolean") shape[key] = value;
+			else if (typeof value === "string") shape[key] = value.length <= 80 ? value : `… (${formatSize(value.length)})`;
+			else if (Array.isArray(value)) shape[key] = `[${value.length} items]`;
+			else {
+				const size = (JSON.stringify(value) ?? "").length;
+				shape[key] = size <= 80 ? value : `… (${formatSize(size)})`;
+			}
+			if (safeJson(shape).length > budget) { delete shape[key]; break; }
+		}
+	}
+	const text = safeJson(shape);
+	return text.length <= budget ? text : `${text.slice(0, Math.max(0, budget - 1))}…`;
+}
 
 export function formatEvents(server: string, event: string, events: EventOccurrence[], gap: boolean): string {
 	return [
@@ -24,14 +54,13 @@ export function formatEvents(server: string, event: string, events: EventOccurre
 
 export interface DeliveryPage { content: string; payload?: string }
 
-/** One durable page per event. Oversized payloads stay on disk; the page says the body is incomplete. */
+/** One durable page per event. Oversized payloads stay on disk; the page shows only the top-level shape. */
 export function formatDelivery(server: string, event: string, e: EventOccurrence, limit = inlineChars): DeliveryPage {
 	const payload = safeJson(e.data);
 	const full = `${openTag(server, event, e)}\n${payload}\n</mcp-event>`;
 	if (full.length <= limit) return { content: full };
-	const preview = payload.slice(0, previewChars);
 	return {
-		content: `${openTag(server, event, e, ` complete="false" size="${payload.length}"`)}\n${safeJson({ complete: false, size: payload.length, notice: "Incomplete preview. Call mcp_events_get with this eventId until more is false.", preview })}\n</mcp-event>`,
+		content: `${openTag(server, event, e, ` complete="false" size="${payload.length}"`)}\n${shapePreview(e.data)}\n${previewHint}\n</mcp-event>`,
 		payload,
 	};
 }
@@ -45,11 +74,14 @@ export function formatPages(server: string, event: string, events: EventOccurren
 }
 
 export interface PayloadPage {
-	eventId: string; scope: "full" | "path"; path?: string; payloadSize: number; size: number;
-	offset: number; limit: number; remaining: number; more: boolean; complete: boolean; text: string; notice?: string;
+	scope?: "path";
+	value?: unknown;
+	text?: string;
+	more?: true;
+	offset?: number;
 }
 
-export function readPayload(eventId: string, json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
+export function readPayload(json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
 	let value: unknown = JSON.parse(json);
 	if (path) {
 		const parts = path.startsWith("/") ? path.slice(1).split("/").map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~")) : path.split(".").filter(Boolean);
@@ -59,20 +91,16 @@ export function readPayload(eventId: string, json: string, path?: string, offset
 		}
 		if (value === undefined) throw new Error(`path ${path} is not in this payload`);
 	}
-	const text = typeof value === "string" && path ? value : (JSON.stringify(value) ?? "null");
 	const start = Math.max(0, offset);
 	const cap = Math.min(getChars, Math.max(0, limit));
+	const sliced = start > 0 || (typeof value === "string" ? value.length : safeJson(value).length) > cap;
+	if (!sliced) return path ? { scope: "path", value } : { value };
+	const text = typeof value === "string" && path ? value : safeJson(value);
 	const slice = text.slice(start, start + cap);
-	const remaining = Math.max(0, text.length - start - slice.length);
-	const more = remaining > 0;
-	const scope = path ? "path" : "full";
-	const complete = scope === "full" && !more && start === 0;
-	const notice = path
-		? `Path read, not the full payload.${more ? ` ${remaining} characters remain.` : ""}`
-		: more ? `Incomplete page. ${remaining} characters remain. Call mcp_events_get again with offset ${start + slice.length}.`
-		: start > 0 ? "Slice read, not the full payload." : undefined;
+	const next = start + slice.length;
 	return {
-		eventId, scope, ...(path ? { path } : {}), payloadSize: json.length, size: text.length,
-		offset: start, limit: cap, remaining, more, complete, text: slice, ...(notice ? { notice } : {}),
+		...(path ? { scope: "path" as const } : {}),
+		text: slice,
+		...(next < text.length ? { more: true as const, offset: next } : start > 0 ? { offset: start } : {}),
 	};
 }
