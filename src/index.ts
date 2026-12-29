@@ -54,10 +54,25 @@ export function expandedEventText(content: string, max = 4000): string {
 	return content.length > max ? `${content.slice(0, max)}…` : content;
 }
 
-function highlightEventLine(line: string, theme: { fg: (token: "muted" | "toolOutput", text: string) => string }): string {
-	if (line.startsWith("<mcp-event") || line === "</mcp-event>" || line.startsWith("… ")) return theme.fg("muted", line);
+type EventTheme = { fg: (token: "muted" | "toolOutput" | "syntaxKeyword" | "syntaxVariable" | "syntaxString" | "syntaxPunctuation", text: string) => string };
+
+/** Color one expanded line. The visible characters stay identical to the model text. */
+export function colorExpandedLine(line: string, theme: EventTheme): string {
+	if (line.startsWith("… ")) return theme.fg("muted", line);
+	// highlightCode has no xml grammar here, so tag colors use the same syntax tokens as JSON.
+	if (line.startsWith("<mcp-event") || line.startsWith("</mcp-event")) return colorXmlTag(line, theme);
 	try { return highlightCode(line, "json")[0] ?? theme.fg("toolOutput", line); }
 	catch { return theme.fg("toolOutput", line); }
+}
+
+function colorXmlTag(line: string, theme: EventTheme): string {
+	const close = /^<\/mcp-event>$/.exec(line);
+	if (close) return `${theme.fg("syntaxPunctuation", "</")}${theme.fg("syntaxKeyword", "mcp-event")}${theme.fg("syntaxPunctuation", ">")}`;
+	const open = /^<mcp-event((?:\s+[^\s=]+="[^"]*")*)>$/.exec(line);
+	if (!open) return theme.fg("muted", line);
+	const attrs = open[1].replace(/(\s+)([^\s=]+)(=)("[^"]*")/g, (_m, space: string, name: string, eq: string, value: string) =>
+		`${space}${theme.fg("syntaxVariable", name)}${theme.fg("syntaxPunctuation", eq)}${theme.fg("syntaxString", value)}`);
+	return `${theme.fg("syntaxPunctuation", "<")}${theme.fg("syntaxKeyword", "mcp-event")}${attrs}${theme.fg("syntaxPunctuation", ">")}`;
 }
 
 interface EventDetails {
@@ -410,7 +425,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 					const summary = truncateToWidth(collapsedSummary(raw), Math.max(1, inner - 2));
 					return new Text(`${head}\n${theme.fg("toolOutput", `  ${summary}`)}`, options.outputPad, 0).render(width);
 				}
-				const body = expandedEventText(raw).split("\n").map((line) => `  ${highlightEventLine(line, theme)}`);
+				const body = expandedEventText(raw).split("\n").map((line) => `  ${colorExpandedLine(line, theme)}`);
 				return new Text([head, ...body].join("\n"), options.outputPad, 0).render(width);
 			},
 		};

@@ -29,12 +29,11 @@
     "extensions": [
       "./src/index.ts"
     ],
-    "image": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.png"
+    "image": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.gif"
   },
   "files": [
     "src",
     "docs",
-    "assets",
     "CHANGELOG.md"
   ],
   "publishConfig": {
