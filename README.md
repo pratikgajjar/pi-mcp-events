@@ -2,7 +2,7 @@
 
 When an MCP server sends an event, this [pi](https://pi.dev) extension wakes the session so the agent can act on it. It uses the servers already in pi's `mcp.json`.
 
-![A pi session receives a small deploy event, expands the colored mcp-event, then previews a large CI report and reads the failures path](./assets/demo.gif)
+![A pi session receives a small deploy event, expands the colored mcp-event, then previews a large CI report and reads the failures path](https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.gif)
 
 ## Install
 
