@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0]
 
 - MCP event messages now contain only the `<mcp-event>` or `<mcp-event-fragment>` elements. The header line and untrusted-input paragraph are gone.
 
