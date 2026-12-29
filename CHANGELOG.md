@@ -2,7 +2,7 @@
 
 ## [0.4.0]
 
-- Events up to 24 KiB are delivered whole as one `<mcp-event>` with compact JSON. Larger payloads stay stored locally; the session gets one incomplete preview (`complete="false"` and the total size) and can read bounded pages with `mcp_events_get`. A path or slice read reports `scope: "path"` and is not marked complete.
+- Events up to 24 KiB are delivered whole as one `<mcp-event>` with compact JSON. Larger payloads stay stored locally; the session gets a short incomplete preview (`complete="false"` and the total size) and can read the rest with `mcp_events_get`. A path read reports `scope: "path"`.
 - Removed `<mcp-event-fragment>` pages.
 - `/mcp-events` lists skipped MCP servers and the skip reasons, matching `mcp_events_list`.
 - `mcp-events.json` entries with an invalid `delivery`, `arguments`, or `maxAgeMs` keep the previous fallback and now warn with the server, event, field, and value.

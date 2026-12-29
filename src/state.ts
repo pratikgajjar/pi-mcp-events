@@ -175,7 +175,7 @@ export class StateStore {
 		const found = this.payloads(eventId).filter((p) => !opts.server || p.server === opts.server);
 		if (!found.length) throw new Error(`no stored payload for eventId ${eventId}`);
 		if (found.length > 1) throw new Error(`eventId ${eventId} matches more than one stored payload; pass server`);
-		return readPayload(eventId, found[0].json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
+		return readPayload(found[0].json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
 	}
 	/** Active intents. Entries from 0.1.1 have no source and count as runtime intents. */
 	get intents(): { key: string; spec: SubscriptionSpec; source: IntentSource }[] {
