@@ -4,6 +4,7 @@
 # Run from the repo root with vhs assets/demo.tape.
 
 Output "assets/demo.gif"
+Output "assets/demo.mp4"
 
 Set Shell "bash"
 Set Columns 140

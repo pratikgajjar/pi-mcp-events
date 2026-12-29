@@ -29,7 +29,8 @@
     "extensions": [
       "./src/index.ts"
     ],
-    "image": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.gif"
+    "image": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.gif",
+    "video": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.mp4"
   },
   "files": [
     "src",
