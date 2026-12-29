@@ -5,16 +5,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const mode = process.argv[2];
+const origOpen = fs.openSync;
+const origClose = fs.closeSync;
 const origFsync = fs.fsyncSync;
+const fdFlags = new Map<number, string | number>();
 let dirFsyncs = 0, fileFsyncs = 0;
+const eperm = () => Object.assign(new Error("EPERM: operation not permitted, fsync"), { code: "EPERM" });
+const readOnly = (flags: string | number | undefined) => flags === "r" || flags === fs.constants.O_RDONLY;
+fs.openSync = ((path, flags, modeArg) => {
+	const fd = origOpen(path, flags as never, modeArg as never);
+	fdFlags.set(fd, flags as string | number);
+	return fd;
+}) as typeof fs.openSync;
+fs.closeSync = ((fd) => { fdFlags.delete(fd); return origClose(fd); }) as typeof fs.closeSync;
 fs.fsyncSync = (fd) => {
 	if (fs.fstatSync(fd).isDirectory()) {
 		dirFsyncs++;
-		if (mode === "win32-eperm") {
-			const err = Object.assign(new Error("EPERM: operation not permitted, fsync"), { code: "EPERM" });
-			throw err;
-		}
-	} else fileFsyncs++;
+		if (mode === "win32-eperm") throw eperm();
+	} else {
+		fileFsyncs++;
+		// Windows FlushFileBuffers requires GENERIC_WRITE; a read-only file handle raises EPERM.
+		if (mode === "win32-eperm" && readOnly(fdFlags.get(fd))) throw eperm();
+	}
 	return origFsync(fd);
 };
 syncBuiltinESMExports();

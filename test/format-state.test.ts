@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,6 +113,19 @@ test("Windows durable writes succeed when directory fsync raises EPERM", () => {
 	assert.equal(win.ok, true); assert.equal(win.dirFsyncs, 0); assert(win.fileFsyncs > 0);
 	const posix = run("posix");
 	assert.equal(posix.ok, true); assert(posix.dirFsyncs > 0); assert(posix.fileFsyncs > 0);
+});
+
+test("receipt fsync uses a writable transcript handle so Windows FlushFileBuffers can run", (t) => {
+	const { state, dir } = setup(t);
+	state.accept("k", spec, [event("one")], false, "c1");
+	const receipt = state.pending[0], transcript = join(dir, "session.jsonl");
+	writeFileSync(transcript, `${JSON.stringify({ type: "session", id: "s" })}\n${JSON.stringify({ type: "custom_message", customType: "mcp-event", details: { receiptId: receipt.id }, content: receipt.content })}\n`);
+	assert.deepEqual([...persistedReceipts(transcript, "s", state.pending)], [receipt.id]);
+	if (process.platform === "win32") {
+		const fd = openSync(transcript, "r");
+		try { assert.throws(() => fsyncSync(fd), (err: NodeJS.ErrnoException) => err.code === "EPERM"); }
+		finally { closeSync(fd); }
+	}
 });
 
 test("receipt requires exact complete disk entry, matching session, and not just message_end", (t) => {

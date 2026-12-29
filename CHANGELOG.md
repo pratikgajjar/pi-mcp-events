@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Receipt checks open the Pi transcript with write access before `fsync`, so Windows `FlushFileBuffers` no longer raises `EPERM` on a read-only handle. POSIX still fsyncs the transcript before pending pages are cleaned up.
+
 ## [0.3.0]
 
 - MCP event messages now contain only the `<mcp-event>` or `<mcp-event-fragment>` elements. The header line and untrusted-input paragraph are gone.
