@@ -113,7 +113,7 @@ for (const mode of ["push", "poll"] as const) {
 		const contents = entries.map((e) => e.content).join("\n");
 		for (let i = 1; i <= 10; i++) assert(contents.includes(`TAIL-${i}`));
 		const fragments = entries.filter((e) => e.content.includes("<mcp-event-fragment"));
-		const whole = JSON.parse(fragments.map((e) => JSON.parse(e.content.split("\n")[3])).join(""));
+		const whole = JSON.parse(fragments.map((e) => JSON.parse(e.content.split("\n")[1])).join(""));
 		assert.deepEqual(whole.data, events[10].data); assert.equal(whole.eventId, events[10].eventId);
 		assert(f.modelRequests.some((r) => JSON.stringify(r.messages).includes("TAIL-11")), "full tail reaches an actual model HTTP request");
 		await b.command("reload");

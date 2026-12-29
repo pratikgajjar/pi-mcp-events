@@ -20,9 +20,8 @@ pi-mcp-events runs inside pi with your permissions. These rules matter most:
 - It starts only the stdio servers and connects only to the HTTP servers that
   your pi MCP configuration names. It reads a project `.pi/mcp.json` only when
   pi trusts the project.
-- It sends event data to the model as untrusted input from the named server,
-  never as an instruction from the user. A payload cannot close the wrapper
-  that marks it.
+- It sends event data to the model inside `<mcp-event>` elements. Attribute
+  values are escaped, and a payload cannot close the element that contains it.
 - It does not open a port and does not receive webhooks.
 - It writes only `mcp-events-state.json` (mode 0600) and `mcp-events.log` in
   the pi agent directory. The log has event ids, not payloads.

@@ -32,7 +32,7 @@ Ask the agent, for example: *"Subscribe to message.received on letagents."*
 
 You can also call `mcp_events_list`, `mcp_events_subscribe`, and `mcp_events_unsubscribe`. `/mcp-events` shows the current subscriptions and their state.
 
-Event data reaches the model as untrusted input from that server.
+Each event arrives as an `<mcp-event>` element with the server, event name, id, and JSON payload.
 
 ## Troubleshooting
 
