@@ -3,8 +3,8 @@
 
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, highlightCode } from "@earendil-works/pi-coding-agent";
+import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { loadServers, loadSubscriptions, skipReason, skippedServers, type SubscriptionSpec, subscriptionKey } from "./config.ts";
 import { cleanStaleLocks, identity, type IntentSource, StateStore } from "./state.ts";
@@ -47,6 +47,17 @@ export function collapsedSummary(content: string): string {
 	try { data = JSON.parse(body); } catch { /* gap pages and previews stay text */ }
 	const line = summarize(data, 200);
 	return incomplete ? `preview · ${formatSize(size)} · incomplete · ${line}` : line;
+}
+
+/** The expanded TUI text is the model-visible mcp-event, capped for the terminal. */
+export function expandedEventText(content: string, max = 4000): string {
+	return content.length > max ? `${content.slice(0, max)}…` : content;
+}
+
+function highlightEventLine(line: string, theme: { fg: (token: "muted" | "toolOutput", text: string) => string }): string {
+	if (line.startsWith("<mcp-event") || line === "</mcp-event>" || line.startsWith("… ")) return theme.fg("muted", line);
+	try { return highlightCode(line, "json")[0] ?? theme.fg("toolOutput", line); }
+	catch { return theme.fg("toolOutput", line); }
 }
 
 interface EventDetails {
@@ -390,9 +401,18 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		const d = message.details;
 		if (!d) return undefined;
 		const raw = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "");
-		const head = `${theme.fg("accent", "⚡ MCP event")} ${theme.bold(`${d.server} · ${d.event}`)} ${theme.fg("dim", `${d.mode ?? ""} · 1 event`)}`;
-		if (!options.expanded) return new Text(`${head}\n${theme.fg("dim", `  ${collapsedSummary(raw)}`)}`, options.outputPad, 0);
-		const shown = raw.length > 4000 ? `${raw.slice(0, 4000)}…` : raw;
-		return new Text([head, ...shown.split("\n").map((line) => theme.fg("dim", `  ${line}`))].join("\n"), options.outputPad, 0);
+		const head = `${theme.fg("toolTitle", theme.bold(`⚡ MCP event ${d.server} · ${d.event}`))} ${theme.fg("muted", `${d.mode ?? ""} · 1 event`)}`;
+		return {
+			invalidate() {},
+			render(width: number) {
+				const inner = Math.max(8, width - options.outputPad * 2);
+				if (!options.expanded) {
+					const summary = truncateToWidth(collapsedSummary(raw), Math.max(1, inner - 2));
+					return new Text(`${head}\n${theme.fg("toolOutput", `  ${summary}`)}`, options.outputPad, 0).render(width);
+				}
+				const body = expandedEventText(raw).split("\n").map((line) => `  ${highlightEventLine(line, theme)}`);
+				return new Text([head, ...body].join("\n"), options.outputPad, 0).render(width);
+			},
+		};
 	});
 }

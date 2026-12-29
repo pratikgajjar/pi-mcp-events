@@ -251,7 +251,7 @@ test("slot sweep evicts oldest cursor-only state, never pending or runtime inten
 });
 
 test("summarize shows top-level fields on one line", async () => {
-	const { summarize, collapsedSummary } = await import("../src/index.ts");
+	const { summarize, collapsedSummary, expandedEventText } = await import("../src/index.ts");
 	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build failed · n: 2");
 	assert.equal(summarize({ text: "x".repeat(50) }, 20).length, 20);
 	const whole = `<mcp-event server="ci" name="run.finished" eventId="1" timestamp="">\n{"summary":"ok"}\n</mcp-event>`;
@@ -259,4 +259,7 @@ test("summarize shows top-level fields on one line", async () => {
 	const preview = `<mcp-event server="ci" name="run.finished" eventId="2" timestamp="" complete="false" size="32773">\n{"repo":"pratikgajjar/pi-mcp-events","summary":"3 of 412 tests failed","failures":"[3 items]"}\n… mcp_events_get for more\n</mcp-event>`;
 	assert.match(collapsedSummary(preview), /^preview · 32 KB · incomplete · repo: pratikgajjar\/pi-mcp-events/);
 	assert.equal(collapsedSummary(preview).includes("\n"), false);
+	assert.equal(expandedEventText(preview), preview);
+	assert.equal(expandedEventText("x".repeat(4010)).endsWith("…"), true);
+	assert.equal(expandedEventText("x".repeat(4010)).length, 4001);
 });
