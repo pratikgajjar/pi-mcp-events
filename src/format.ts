@@ -81,6 +81,19 @@ export interface PayloadPage {
 	offset?: number;
 }
 
+export function selectedText(json: string, path?: string): string {
+	let value: unknown = JSON.parse(json);
+	if (path) {
+		const parts = path.startsWith("/") ? path.slice(1).split("/").map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~")) : path.split(".").filter(Boolean);
+		for (const part of parts) {
+			if (value == null || typeof value !== "object") throw new Error(`path ${path} is not in this payload`);
+			value = (value as Record<string, unknown>)[part];
+		}
+		if (value === undefined) throw new Error(`path ${path} is not in this payload`);
+	}
+	return typeof value === "string" && path ? value : safeJson(value);
+}
+
 export function readPayload(json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
 	let value: unknown = JSON.parse(json);
 	if (path) {

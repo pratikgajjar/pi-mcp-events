@@ -65,6 +65,21 @@ export function colorExpandedLine(line: string, theme: EventTheme): string {
 	catch { return theme.fg("toolOutput", line); }
 }
 
+export function getCallLabel(args: { eventId?: string; path?: string; offset?: number }): string {
+	return [args.eventId, args.path, args.offset ? `offset ${args.offset}` : ""].filter(Boolean).join(" · ");
+}
+
+export function getResultSummary(page: { value?: unknown; text?: string; more?: boolean }, total?: number): string {
+	if (page.more) {
+		const shown = (page.text ?? "").length;
+		return total ? `↳ ${formatSize(shown)} of ${formatSize(total)} · more` : `↳ ${formatSize(shown)} · more`;
+	}
+	if (Array.isArray(page.value)) return `↳ ${page.value.length} items · ${formatSize(JSON.stringify(page.value).length)}`;
+	const raw = page.value !== undefined ? JSON.stringify(page.value) : (page.text ?? "");
+	return `↳ ${formatSize(raw.length)}`;
+}
+
+
 function colorXmlTag(line: string, theme: EventTheme): string {
 	const close = /^<\/mcp-event>$/.exec(line);
 	if (close) return `${theme.fg("syntaxPunctuation", "</")}${theme.fg("syntaxKeyword", "mcp-event")}${theme.fg("syntaxPunctuation", ">")}`;
@@ -345,6 +360,16 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Arguments per the event's inputSchema" })),
 			delivery: Type.Optional(Type.Union([Type.Literal("push"), Type.Literal("poll")], { description: "Force a delivery mode" })),
 		}),
+		renderCall(args, theme) {
+			const bits = [args.server, args.event].filter(Boolean).join(" · ");
+			return new Text(`${theme.fg("toolTitle", theme.bold("mcp_events_subscribe"))}${bits ? ` ${theme.fg("dim", bits)}` : ""}`, 0, 0);
+		},
+		renderResult(result, _options, theme) {
+			const line = result.content.find((part) => part.type === "text")?.text ?? "";
+			const mode = /\((push|poll)\)/.exec(line)?.[1];
+			const summary = mode ? `↳ Subscribed (${mode})` : `↳ ${line.split("\n")[0]}`;
+			return new Text(theme.fg("toolOutput", summary), 0, 0);
+		},
 		async execute(_id, params) {
 			const p = requirePool();
 			const spec = { server: p.resolveName(params.server) ?? params.server, event: params.event, arguments: params.arguments ?? {}, delivery: params.delivery };
@@ -376,10 +401,36 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			offset: Type.Optional(Type.Number({ description: "Start offset" })),
 			limit: Type.Optional(Type.Number({ description: "Max characters, default 8192" })),
 		}),
+		renderCall(args, theme) {
+			const bits = getCallLabel(args);
+			return new Text(`${theme.fg("toolTitle", theme.bold("mcp_events_get"))}${bits ? ` ${theme.fg("dim", bits)}` : ""}`, 0, 0);
+		},
+		renderResult(result, { expanded }, theme) {
+			const raw = result.content.find((part) => part.type === "text")?.text ?? "";
+			let page: { value?: unknown; text?: string; more?: boolean } = {};
+			try { page = JSON.parse(raw); } catch { return new Text(theme.fg("toolOutput", raw), 0, 0); }
+			const details = result.details as { total?: number } | undefined;
+			const total = typeof details?.total === "number" ? details.total : undefined;
+			if (!expanded) {
+				const summary = getResultSummary(page, total);
+				return {
+					invalidate() {},
+					render(width: number) { return [truncateToWidth(theme.fg("toolOutput", summary), Math.max(1, width))]; },
+				};
+			}
+			let pretty = raw;
+			try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch { /* keep the raw tool text */ }
+			let lines: string[];
+			try { lines = highlightCode(pretty, "json"); }
+			catch { lines = pretty.split("\n"); }
+			return new Text(lines.join("\n"), 0, 0);
+		},
 		async execute(_id, params) {
 			const store = openState();
 			const server = params.server ? (requirePool().resolveName(params.server) ?? params.server) : undefined;
-			return { content: [{ type: "text" as const, text: JSON.stringify(store.readPayload(params.eventId, { server, path: params.path, offset: params.offset, limit: params.limit })) }], details: {} };
+			const page = store.readPayload(params.eventId, { server, path: params.path, offset: params.offset, limit: params.limit });
+			const total = page.more ? store.payloadText(params.eventId, { server, path: params.path }).length : undefined;
+			return { content: [{ type: "text" as const, text: JSON.stringify(page) }], details: { total } };
 		},
 	});
 

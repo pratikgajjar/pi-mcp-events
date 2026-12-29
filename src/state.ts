@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { stableStringify, type SubscriptionSpec } from "./config.ts";
-import { formatDelivery, formatPages, readPayload } from "./format.ts";
+import { formatDelivery, formatPages, readPayload, selectedText } from "./format.ts";
 import type { EventOccurrence } from "./subscription.ts";
 
 export const limits = { pageChars: 64 * 1024, inlineChars: 24 * 1024, previewChars: 512, getChars: 8 * 1024, fileBytes: 16 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, files: 1024, freeAfterSweep: 64, quotaWaitMs: 10_000, pending: 4096, subscriptions: 128, seen: 200 };
@@ -176,6 +176,12 @@ export class StateStore {
 		if (!found.length) throw new Error(`no stored payload for eventId ${eventId}`);
 		if (found.length > 1) throw new Error(`eventId ${eventId} matches more than one stored payload; pass server`);
 		return readPayload(found[0].json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
+	}
+	payloadText(eventId: string, opts: { server?: string; path?: string } = {}): string {
+		const found = this.payloads(eventId).filter((p) => !opts.server || p.server === opts.server);
+		if (!found.length) throw new Error(`no stored payload for eventId ${eventId}`);
+		if (found.length > 1) throw new Error(`eventId ${eventId} matches more than one stored payload; pass server`);
+		return selectedText(found[0].json, opts.path);
 	}
 	/** Active intents. Entries from 0.1.1 have no source and count as runtime intents. */
 	get intents(): { key: string; spec: SubscriptionSpec; source: IntentSource }[] {

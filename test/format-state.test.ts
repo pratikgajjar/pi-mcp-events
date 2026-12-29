@@ -241,7 +241,7 @@ test("slot sweep evicts oldest cursor-only state, never pending or runtime inten
 });
 
 test("summarize shows top-level fields on one line", async () => {
-	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine } = await import("../src/index.ts");
+	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine, getCallLabel, getResultSummary } = await import("../src/index.ts");
 	const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
 	const paint = { fg: (_token: string, text: string) => `\x1b[31m${text}\x1b[0m` };
 	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build failed · n: 2");
@@ -259,4 +259,7 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.equal(stripTerminalSequences(colorExpandedLine("</mcp-event>", paint)), "</mcp-event>");
 	assert.equal(stripTerminalSequences(colorExpandedLine("… mcp_events_get for more", paint)), "… mcp_events_get for more");
 	assert.notEqual(colorExpandedLine(open, paint), open);
+	assert.equal(getCallLabel({ eventId: "run-418", path: "failures" }), "run-418 · failures");
+	assert.equal(getResultSummary({ value: [{ name: "a" }, { name: "b" }, { name: "c" }] }), `↳ 3 items · ${JSON.stringify([{ name: "a" }, { name: "b" }, { name: "c" }]).length} B`);
+	assert.equal(getResultSummary({ text: "x".repeat(8192), more: true }, 32773), "↳ 8.0 KB of 32 KB · more");
 });
