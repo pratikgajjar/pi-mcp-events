@@ -8,6 +8,7 @@
 - `/mcp-events` lists skipped MCP servers and the skip reasons, matching `mcp_events_list`.
 - `mcp-events.json` entries with an invalid `delivery`, `arguments`, or `maxAgeMs` keep the previous fallback and now warn with the server, event, field, and value.
 - Includes the 0.3.1 Windows fixes.
+- Receipt checks open the Pi transcript read-only on POSIX (write access only on Windows), so a readable but unwritable transcript no longer stalls delivery.
 
 ## [0.3.1]
 
