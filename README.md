@@ -2,7 +2,7 @@
 
 When an MCP server sends an event, this [pi](https://pi.dev) extension wakes the session so the agent can act on it. It uses the servers already in pi's `mcp.json`.
 
-![A pi session wakes on a compact mcp-event, then reads an incomplete large payload with mcp_events_get](./assets/demo.png)
+![A pi session wakes on an incomplete CI report preview, reads the failures path with mcp_events_get, and names the failing tests](./assets/demo.png)
 
 ## Install
 
@@ -32,7 +32,7 @@ Ask the agent, for example: *"Subscribe to message.received on letagents."*
 
 You can also call `mcp_events_list`, `mcp_events_subscribe`, `mcp_events_unsubscribe`, and `mcp_events_get`. `/mcp-events` shows the current subscriptions, their state, and skipped servers.
 
-Each event arrives as an `<mcp-event>` element with the server, event name, id, and JSON payload. Events up to 24 KiB arrive whole. A larger payload is stored locally, the wake message is an incomplete preview with `complete="false"` and the total size, and `mcp_events_get` returns bounded pages of the stored payload by `eventId`.
+Each event arrives as an `<mcp-event>` element with the server, event name, id, and JSON payload. Events up to 24 KiB arrive whole. A larger payload is stored locally, the wake message is an incomplete preview with `complete="false"` and the total size, and `mcp_events_get` returns bounded pages of the stored payload by `eventId`. A path or slice read is not the full payload.
 
 ## Troubleshooting
 

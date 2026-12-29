@@ -44,7 +44,10 @@ export function formatPages(server: string, event: string, events: EventOccurren
 	return pages;
 }
 
-export interface PayloadPage { eventId: string; size: number; offset: number; limit: number; remaining: number; more: boolean; complete: boolean; text: string; notice?: string }
+export interface PayloadPage {
+	eventId: string; scope: "full" | "path"; path?: string; payloadSize: number; size: number;
+	offset: number; limit: number; remaining: number; more: boolean; complete: boolean; text: string; notice?: string;
+}
 
 export function readPayload(eventId: string, json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
 	let value: unknown = JSON.parse(json);
@@ -62,8 +65,14 @@ export function readPayload(eventId: string, json: string, path?: string, offset
 	const slice = text.slice(start, start + cap);
 	const remaining = Math.max(0, text.length - start - slice.length);
 	const more = remaining > 0;
+	const scope = path ? "path" : "full";
+	const complete = scope === "full" && !more && start === 0;
+	const notice = path
+		? `Path read, not the full payload.${more ? ` ${remaining} characters remain.` : ""}`
+		: more ? `Incomplete page. ${remaining} characters remain. Call mcp_events_get again with offset ${start + slice.length}.`
+		: start > 0 ? "Slice read, not the full payload." : undefined;
 	return {
-		eventId, size: text.length, offset: start, limit: cap, remaining, more, complete: !more && start === 0, text: slice,
-		...(more ? { notice: `Incomplete page. ${remaining} characters remain. Call mcp_events_get again with offset ${start + slice.length}.` } : {}),
+		eventId, scope, ...(path ? { path } : {}), payloadSize: json.length, size: text.length,
+		offset: start, limit: cap, remaining, more, complete, text: slice, ...(notice ? { notice } : {}),
 	};
 }

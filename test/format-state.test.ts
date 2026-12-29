@@ -49,16 +49,22 @@ test("oversized payloads stay stored and mcp-event pages carry a short preview",
 		assert.equal(page.includes("truncated="), false); assert.equal(page.includes("TAIL-HUGE"), false);
 		const full = JSON.stringify({ text: "Z".repeat(800), tail: "TAIL-HUGE", nested: { n: 7 } }).replace(/</g, "\\u003c");
 		const first = state.readPayload("huge", { limit: 40 });
+		assert.equal(first.scope, "full"); assert.equal(first.payloadSize, full.length);
 		assert.equal(first.text, full.slice(0, 40)); assert.equal(first.more, true); assert.equal(first.complete, false); assert.equal(first.size, full.length);
 		assert.equal(first.remaining, full.length - 40); assert.match(first.notice ?? "", /Incomplete page/);
 		const rest = state.readPayload("huge", { offset: 40, limit: full.length });
 		assert.equal(first.text + rest.text, full); assert.equal(rest.more, false); assert.equal(rest.remaining, 0);
-		assert.equal(state.readPayload("huge", { path: "nested.n" }).text, "7");
+		assert.equal(rest.scope, "full"); assert.equal(rest.complete, false); assert.match(rest.notice ?? "", /Slice read/);
+		const whole = state.readPayload("huge");
+		assert.equal(whole.scope, "full"); assert.equal(whole.complete, true); assert.equal(whole.text, full);
+		const nested = state.readPayload("huge", { path: "nested.n" });
+		assert.equal(nested.text, "7"); assert.equal(nested.scope, "path"); assert.equal(nested.path, "nested.n");
+		assert.equal(nested.complete, false); assert.equal(nested.payloadSize, full.length); assert.match(nested.notice ?? "", /not the full payload/);
 		assert.equal(state.readPayload("huge", { path: "/tail", offset: 0, limit: 4 }).text, "TAIL");
 		assert.equal(state.readPayload("huge", { path: "/tail", offset: 0, limit: 4 }).more, true);
 		state.acknowledge(new Set([state.pending[0].id]));
-		assert.equal(state.readPayload("huge", { path: "tail" }).text, "TAIL-HUGE");
-		assert.equal(state.readPayload("huge", { path: "tail" }).complete, true);
+		const tail = state.readPayload("huge", { path: "tail" });
+		assert.equal(tail.text, "TAIL-HUGE"); assert.equal(tail.scope, "path"); assert.equal(tail.complete, false);
 	} finally { limits.inlineChars = prior; }
 });
 
