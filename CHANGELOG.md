@@ -4,9 +4,17 @@
 
 - Events up to 24 KiB are delivered whole as one `<mcp-event>` with compact JSON. Larger payloads stay stored locally; the session gets a short incomplete preview (`complete="false"` and the total size) and can read the rest with `mcp_events_get`. A path read reports `scope: "path"`.
 - Removed `<mcp-event-fragment>` pages.
+- The TUI shows one collapsed summary line per event. Expanded view shows the raw `<mcp-event>` with colored tags and JSON.
 - `/mcp-events` lists skipped MCP servers and the skip reasons, matching `mcp_events_list`.
 - `mcp-events.json` entries with an invalid `delivery`, `arguments`, or `maxAgeMs` keep the previous fallback and now warn with the server, event, field, and value.
 - Includes the 0.3.1 Windows fixes.
+
+## [0.3.1]
+
+- Receipt checks open the Pi transcript with write access before `fsync`, so Windows `FlushFileBuffers` no longer raises `EPERM` on a read-only handle. POSIX still fsyncs the transcript before pending pages are cleaned up.
+- Session lock files are closed before they are removed, so Windows can delete them. Unlinking an open SQLite lock file raised `EBUSY` and blocked cleanup.
+- Windows CI waits longer for Pi lifecycle delivery and closes live stores before temp-dir cleanup.
+- Outbox commits retry the atomic rename on Windows when another process still has the snapshot open.
 
 ## [0.3.0]
 
