@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { loadServers, loadSubscriptions, type SubscriptionSpec, subscriptionKey, unsupportedReason } from "./config.ts";
+import { loadServers, loadSubscriptions, skipReason, skippedServers, type SubscriptionSpec, subscriptionKey } from "./config.ts";
 import { cleanStaleLocks, identity, type IntentSource, StateStore } from "./state.ts";
 import { persistedReceipts } from "./receipt.ts";
 import { type EventOccurrence, ServerPool, Subscription } from "./subscription.ts";
@@ -192,8 +192,8 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		if (existsSync(statePath)) try { openState(); } catch (err) { warn(`state: ${err instanceof Error ? err.message : String(err)}`); }
 		await reloadServers();
 		if (!running) return;
-		const { subscriptions, errors } = loadSubscriptions(agentDir);
-		for (const e of errors) {
+		const { subscriptions, errors, warnings } = loadSubscriptions(agentDir);
+		for (const e of [...errors, ...warnings]) {
 			log(`config: ${e}`);
 			if (c.hasUI) c.ui.notify(`mcp-events: ${e}`, "warning");
 		}
@@ -255,8 +255,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			const servers: Record<string, unknown> = {};
 			await Promise.all(
 				names.map(async (name) => {
-					const entry = p.servers.get(name);
-					const reason = entry ? unsupportedReason(entry.config) : `not configured (configured: ${[...p.servers.keys()].join(", ") || "none"})`;
+					const reason = skipReason(name, p.servers);
 					if (reason) return void (servers[name] = { skipped: reason });
 					const inUse = [...subs.values()].some((s) => s.spec.server === name);
 					try {
@@ -342,11 +341,12 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("mcp-events", {
-		description: "Show MCP event subscriptions",
+		description: "Show MCP event subscriptions and skipped servers",
 		handler: async (_args, c) => {
 			const lines = [...subs.values()].map(
 				(s) => `${s.label}  ${s.mode ?? "?"}  ${s.status}  ${s.accepted} accepted${s.lastError ? `  (${s.lastError})` : ""}`,
 			);
+			if (pool) for (const s of skippedServers(pool.servers)) lines.push(`skipped ${s.name}: ${s.reason}`);
 			c.ui.notify(lines.length ? lines.join("\n") : "No MCP event subscriptions. See ~/.pi/agent/mcp-events.json.", "info");
 		},
 	});

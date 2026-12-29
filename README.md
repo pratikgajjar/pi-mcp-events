@@ -30,7 +30,7 @@ Each entry needs `server` and `event`. Optional fields: `arguments`, `delivery` 
 
 Ask the agent, for example: *"Subscribe to message.received on letagents."*
 
-You can also call `mcp_events_list`, `mcp_events_subscribe`, and `mcp_events_unsubscribe`. `/mcp-events` shows the current subscriptions and their state.
+You can also call `mcp_events_list`, `mcp_events_subscribe`, and `mcp_events_unsubscribe`. `/mcp-events` shows the current subscriptions, their state, and skipped servers.
 
 Each event arrives as an `<mcp-event>` element with the server, event name, id, and JSON payload.
 

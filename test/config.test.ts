@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadServers, loadSubscriptions, resolveValue, stableStringify, subscriptionKey, unsupportedReason } from "../src/config.ts";
+import { loadServers, loadSubscriptions, resolveValue, skipReason, skippedServers, stableStringify, subscriptionKey, unsupportedReason } from "../src/config.ts";
 
 function setup() {
 	const root = mkdtempSync(join(tmpdir(), "pme-config-"));
@@ -60,6 +60,21 @@ test("unsupportedReason skips provider auth, disabled and SSE servers; OAuth use
 	assert.match(unsupportedReason({ url: "https://x", type: "sse" }) ?? "", /SSE/);
 });
 
+test("skippedServers lists mcp.json servers that cannot be used, with reasons", () => {
+	const servers = new Map([
+		["inbox", { name: "inbox", config: { command: "inbox-mcp" }, source: "user" }],
+		["off", { name: "off", config: { command: "x", enabled: false }, source: "user" }],
+		["legacy", { name: "legacy", config: { url: "https://example.com/sse", type: "sse" }, source: "user" }],
+	]);
+	assert.deepEqual(skippedServers(servers), [
+		{ name: "off", reason: "disabled" },
+		{ name: "legacy", reason: "SSE transport is not supported" },
+	]);
+	assert.equal(skipReason("inbox", servers), undefined);
+	assert.equal(skipReason("off", servers), "disabled");
+	assert.match(skipReason("missing", servers) ?? "", /not configured/);
+});
+
 test("resolveValue expands env vars, escapes and commands like pi", () => {
 	const env = { TOKEN: "abc", USER_NAME: "pat" };
 	assert.equal(resolveValue("Bearer ${TOKEN}", env), "Bearer abc");
@@ -98,6 +113,48 @@ test("loadSubscriptions validates entries", () => {
 		maxAgeMs: undefined,
 	});
 	assert.equal(errors.length, 1);
+});
+
+test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and keeps the fallback", () => {
+	const { agentDir } = setup();
+	writeFileSync(
+		join(agentDir, "mcp-events.json"),
+		JSON.stringify({
+			subscriptions: [
+				{ server: "inbox", event: "message.received", arguments: { include_text: true }, delivery: "poll", maxAgeMs: 5000 },
+				{ server: "inbox", event: "bad.delivery", delivery: "sse", arguments: ["nope"], maxAgeMs: "5000" },
+				{ server: "docs", event: "changed" },
+			],
+		}),
+	);
+	const { subscriptions, errors, warnings } = loadSubscriptions(agentDir);
+	assert.equal(errors.length, 0);
+	assert.equal(subscriptions.length, 3);
+	assert.deepEqual(subscriptions[0], {
+		server: "inbox",
+		event: "message.received",
+		arguments: { include_text: true },
+		delivery: "poll",
+		maxAgeMs: 5000,
+	});
+	assert.deepEqual(subscriptions[1], {
+		server: "inbox",
+		event: "bad.delivery",
+		arguments: {},
+		delivery: undefined,
+		maxAgeMs: undefined,
+	});
+	assert.deepEqual(subscriptions[2], {
+		server: "docs",
+		event: "changed",
+		arguments: {},
+		delivery: undefined,
+		maxAgeMs: undefined,
+	});
+	assert.equal(warnings.length, 3);
+	assert.match(warnings[0], /inbox\/bad\.delivery: invalid arguments \["nope"\]; using \{\}/);
+	assert.match(warnings[1], /inbox\/bad\.delivery: invalid delivery "sse"; expected "push" or "poll"; using default/);
+	assert.match(warnings[2], /inbox\/bad\.delivery: invalid maxAgeMs "5000"; expected a number; ignoring/);
 });
 
 test("ServerPool.resolveName accepts pi's mcp__ form and - or _", async () => {

@@ -111,6 +111,23 @@ export function unsupportedReason(config: ServerConfig): string | undefined {
 	return "needs command or url";
 }
 
+/** Why a named server is skipped, including when it is not in mcp.json. */
+export function skipReason(name: string, servers: Map<string, ServerEntry>): string | undefined {
+	const entry = servers.get(name);
+	if (!entry) return `not configured (configured: ${[...servers.keys()].join(", ") || "none"})`;
+	return unsupportedReason(entry.config);
+}
+
+/** Servers from mcp.json that this extension will not connect to, with reasons. */
+export function skippedServers(servers: Map<string, ServerEntry>): { name: string; reason: string }[] {
+	const skipped: { name: string; reason: string }[] = [];
+	for (const name of servers.keys()) {
+		const reason = skipReason(name, servers);
+		if (reason) skipped.push({ name, reason });
+	}
+	return skipped;
+}
+
 /** `~` and `~/…` name the home directory, as in pi. */
 export function expandHome(value: string): string {
 	if (value === "~") return homedir();
@@ -157,15 +174,28 @@ export function subscriptionKey(s: { server: string; event: string; arguments?: 
 	return `${s.server} ${s.event} ${stableStringify(s.arguments ?? {})}`;
 }
 
+function describeValue(value: unknown): string {
+	try {
+		return JSON.stringify(value) ?? String(value);
+	} catch {
+		return String(value);
+	}
+}
+
+function invalidFieldWarning(path: string, index: number, server: string, event: string, field: string, value: unknown, fallback: string): string {
+	return `${path}: subscriptions[${index}] ${server}/${event}: invalid ${field} ${describeValue(value)}; ${fallback}`;
+}
+
 /** Read ~/.pi/agent/mcp-events.json: {"subscriptions":[{"server","event","arguments"}]}. */
-export function loadSubscriptions(agentDir: string): { subscriptions: SubscriptionSpec[]; errors: string[] } {
+export function loadSubscriptions(agentDir: string): { subscriptions: SubscriptionSpec[]; errors: string[]; warnings: string[] } {
 	const path = join(agentDir, "mcp-events.json");
 	const errors: string[] = [];
+	const warnings: string[] = [];
 	let parsed: any;
 	try {
 		parsed = readJson(path);
 	} catch (err) {
-		return { subscriptions: [], errors: [String(err instanceof Error ? err.message : err)] };
+		return { subscriptions: [], errors: [String(err instanceof Error ? err.message : err)], warnings: [] };
 	}
 	const subscriptions: SubscriptionSpec[] = [];
 	for (const [i, s] of (Array.isArray(parsed?.subscriptions) ? parsed.subscriptions : []).entries()) {
@@ -173,12 +203,24 @@ export function loadSubscriptions(agentDir: string): { subscriptions: Subscripti
 			errors.push(`${path}: subscriptions[${i}] needs "server" and "event" strings`);
 			continue;
 		}
-		const args = s.arguments && typeof s.arguments === "object" && !Array.isArray(s.arguments) ? s.arguments : {};
-		const delivery = s.delivery === "push" || s.delivery === "poll" ? s.delivery : undefined;
-		const maxAgeMs = typeof s.maxAgeMs === "number" ? s.maxAgeMs : undefined;
+		let args: Record<string, unknown> = {};
+		if (s.arguments !== undefined) {
+			if (s.arguments && typeof s.arguments === "object" && !Array.isArray(s.arguments)) args = s.arguments;
+			else warnings.push(invalidFieldWarning(path, i, s.server, s.event, "arguments", s.arguments, "using {}"));
+		}
+		let delivery: "push" | "poll" | undefined;
+		if (s.delivery !== undefined) {
+			if (s.delivery === "push" || s.delivery === "poll") delivery = s.delivery;
+			else warnings.push(invalidFieldWarning(path, i, s.server, s.event, "delivery", s.delivery, 'expected "push" or "poll"; using default'));
+		}
+		let maxAgeMs: number | undefined;
+		if (s.maxAgeMs !== undefined) {
+			if (typeof s.maxAgeMs === "number") maxAgeMs = s.maxAgeMs;
+			else warnings.push(invalidFieldWarning(path, i, s.server, s.event, "maxAgeMs", s.maxAgeMs, "expected a number; ignoring"));
+		}
 		subscriptions.push({ server: s.server, event: s.event, arguments: args, delivery, maxAgeMs });
 	}
-	return { subscriptions, errors };
+	return { subscriptions, errors, warnings };
 }
 
 export function resolveCwd(cwd: string, configCwd?: string): string {
