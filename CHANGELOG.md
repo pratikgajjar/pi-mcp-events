@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0]
+
+- MCP event messages now contain only the `<mcp-event>` or `<mcp-event-fragment>` elements. The header line and untrusted-input paragraph are gone.
+
 ## [0.2.2]
 
 - Fixed startup on Windows. Directory `fsync` raised `EPERM`; durable writes now skip that directory flush and still fsync the file.
