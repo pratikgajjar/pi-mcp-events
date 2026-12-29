@@ -6,7 +6,7 @@
 server event
    |
    v
-atomic local save: cursor + accepted IDs + complete pending pages
+atomic local save: cursor + accepted IDs + complete pending pages + any incomplete payloads
    |
    v
 Pi follow-up queue (volatile, one page in flight)
@@ -35,7 +35,7 @@ State opens lazily. A session gets no state file, lock file or slot until its fi
 ```text
 start --(own .json exists or first subscribe)--> owner: <hash>.json.lock held
 owner --close--> lock file removed
-                 .json kept if: pending pages | runtime intent | config cursor
+                 .json kept if: pending pages | runtime intent | config cursor | retained payloads
                  .json removed otherwise
 owner --crash--> lock file left; a later start removes it once no owner holds it
 ```
@@ -50,7 +50,9 @@ Version 0.1.1 and later do not import the old shared `mcp-events-state.json`: it
 
 ## Complete input, bounded storage
 
-Each small event gets its own message. Large events use numbered JSON-string fragments of at most 8,000 source characters. Concatenating the decoded strings recovers the complete event JSON. No eleventh event or payload tail is silently omitted. Only the TUI preview is shortened. A reported replay gap has its own durable page, even when the batch contains no new events.
+Each event gets its own message. An event whose `<mcp-event>` page is at most 24 KiB of UTF-8 is delivered whole, with compact JSON. That default keeps typical SEP-3415 payloads inline, including the 21,000-character lifecycle fixture, while a burst of larger events cannot fill the context as quickly as a 64-100 KiB cap. `limits.inlineChars` changes the threshold. A larger payload is stored in the same session snapshot, and the wake message is one `<mcp-event>` with `complete="false"`, the full JSON `size` in UTF-8 bytes, a short top-level shape, and the hint `mcp_events_get for more`. `mcp_events_get` returns the value when the read is complete. A path read includes `scope: "path"`. A partial page returns `text` and, when more remains, `more` and the next `offset`. A reported replay gap has its own durable page, even when the batch contains no new events.
+
+An incomplete payload stays in the session file while its page is pending. After acknowledgement, the session keeps up to 200 of the most recently acknowledged payloads. If a snapshot would exceed 16 MiB, it discards acknowledged payloads oldest first. Pending pages and their payloads stay recoverable, and quota failures leave the committed cursor at its previous position. Retained payloads count toward both disk quotas and survive closing the session.
 
 Default bounds:
 
@@ -60,11 +62,14 @@ Default bounds:
 | Pending pages per session | 4,096 |
 | Subscription/config keys per session | 128 |
 | Recent accepted IDs per key | 200, plus all still-pending IDs |
+| Acknowledged payloads per session | Up to 200, within the session snapshot limit |
 | Session slots: live owners, pending pages or runtime intents | 1,024 |
-| Free slots after a full sweep | 64, by evicting closed cursor-only state |
+| Free slots after a full sweep | 64, by evicting closed state containing cursors or acknowledged payloads |
 | Aggregate snapshots, including abandoned temp writes | 128 MiB admission budget |
 | Extra atomic-write headroom | 16 MiB; 144 MiB hard payload-file ceiling |
 | Extension log | About 2 MB plus one rotated file |
+| Inline event page | 24 KiB (`limits.inlineChars`; never above the 64 KiB page ceiling) |
+| `mcp_events_get` page | 8 KiB (`limits.getChars`) |
 | Queued pages | One per loaded extension instance |
 
 Filesystem metadata, SQLite lock files and Pi-owned transcripts are outside the payload-file byte count. A lock file exists only for a live owner or a crash leftover. Limits assume only the extension writes this directory. Oversized batches/metadata and quota failures do not advance the committed cursor. Poll retries with backoff. Push cancels and reconnects from the saved cursor. Pending events are never evicted to make space. Server retention can expire during backpressure; a server's `truncated` notice is persisted, but a server that hides gaps cannot be repaired locally.
@@ -76,12 +81,12 @@ A new consumer is admitted at once while fewer than 1,024 other consumers have f
 | Class | Content | Slot | Sweep action |
 | --- | --- | --- | --- |
 | Retained | Pending pages, a runtime intent, or an unreadable file | Yes | Keep |
-| Cursor-only | Only cursors of `mcp-events.json` subscriptions | No | Evict oldest first |
+| Cursor | Cursors of `mcp-events.json` subscriptions or acknowledged payloads | No | Evict oldest first |
 | Empty | Nothing to keep, or only unsubscribed entries | No | Remove |
 
-If live owners and retained state fill all 1,024 slots, the new subscription is refused with a visible `slots full` error. Nothing is evicted for it. Otherwise the sweep evicts the oldest cursor-only state until 64 slots are free, and logs each eviction. Pending pages and runtime intents are never evicted.
+If live owners and retained state fill all 1,024 slots, the new subscription is refused with a visible `slots full` error. Otherwise the sweep evicts the oldest closed cursor or acknowledged payload state until 64 slots are free, and logs each eviction. Pending pages and runtime intents are never evicted.
 
-A subscription in `mcp-events.json` gives every session that starts a state file with its cursor. Resuming such a session continues from that cursor. After eviction, a resumed session starts that subscription with no cursor. The server then decides: it may replay retained events, which are duplicates because the dedupe IDs went too, or start at the current position, which skips events sent while the session was closed. Close applies the same classes to its own state: it removes empty state, so a later subscribe of an unsubscribed entry starts with no cursor. Intents written by 0.1.1 have no source, so they count as runtime intents.
+A subscription in `mcp-events.json` gives every session that starts a state file with its cursor. Resuming such a session continues from that cursor. After eviction, a resumed session starts that subscription with no cursor. The server may replay retained events, including duplicates, or start at the current position and skip events sent while the session was closed. Eviction also removes any stored payloads referenced by transcript previews. Close applies the same classes and removes empty state. Intents written by 0.1.1 have no source, so they count as runtime intents.
 
 ## Recovery and cleanup
 
@@ -97,6 +102,6 @@ Receipt scans stream JSONL with bounded line memory, but scan cost grows with tr
 
 Run `npm run typecheck`, `npm test`, and `npm run verify` (Java 11+). The latter pins TLC 1.7.4 and checks two models: delivery (6,912 states) and lock-file ownership (60 states). It rejects eight broken variants and replays seven of them against mutated copies of the actual code in temporary directories. The repository's delivery verification skill maps each model action to source.
 
-Real Pi 1.5.2 SDK subprocess tests use local HTTP MCP push/poll servers and a local model endpoint. An independent HTTP client checks the fixture without extension client code. Tests kill only their own worker PIDs, once while a page is queued and once inside the real `message_end` hook before transcript append. Restart persists all 11 events and the full 21,000-character payload in 13 pages. Tests also exercise reload, new/resume, concurrent sessions, live config disable/endpoint change, and unsubscribe during both startup awaits while another subscription retains the connection. Lifecycle tests also start and close many empty sessions with no files left, start with all slots full, with a busy owner and with corrupt state, and remove 0.1.1 leftover locks only after their owner process dies.
+Real Pi 1.5.2 SDK subprocess tests use local HTTP MCP push/poll servers and a local model endpoint. An independent HTTP client checks the fixture without extension client code. Tests kill only their own worker PIDs, once while a page is queued and once inside the real `message_end` hook before transcript append. Restart persists all 11 events and the full 21,000-character payload in 11 pages. Tests also exercise reload, new/resume, concurrent sessions, live config disable/endpoint change, and unsubscribe during both startup awaits while another subscription retains the connection. Lifecycle tests also start and close many empty sessions with no files left, start with all slots full, with a busy owner and with corrupt state, and remove 0.1.1 leftover locks only after their owner process dies.
 
 The model covers three consumer/config identities, one representative page per identity, queue loss, append, sync, cleanup, stop and failed flush. It proves only these bounded safety rules. It does not prove transport correctness, disk hardware behavior, power-loss recovery, unbounded fairness, provider behavior, server retention or external effects. Fault tests and model checks complement each other; neither is a whole-system proof.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 50 960 280" width="960" height="280" role="img" aria-labelledby="t d">
 <title id="t">How pi-mcp-events works</title>
-<desc id="d">An MCP server from pi's mcp.json sends an event by push (events/stream) or poll (events/poll). pi-mcp-events saves complete payload pages and the cursor in a per-session outbox, and wraps data as untrusted input. It removes a page only after confirming it in Pi's persisted transcript. It then wakes the pi session: an idle session starts a turn, a busy one gets a follow-up.</desc>
+<desc id="d">An MCP server from pi's mcp.json sends an event by push (events/stream) or poll (events/poll). pi-mcp-events saves the cursor and one mcp-event page per event in a per-session outbox, storing oversized payloads for mcp_events_get. It removes a page only after confirming it in Pi's persisted transcript. It then wakes the pi session: an idle session starts a turn, a busy one gets a follow-up.</desc>
 <style>
 .h{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif}
 .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -20,7 +20,7 @@
 <text x="383" y="110" fill="#e3b341" class="m" font-size="15" font-weight="700">pi-mcp-events</text>
 <text x="383" y="134" fill="#8b949e" class="m" font-size="12">dedupe accepted eventIds</text>
 <text x="383" y="154" fill="#8b949e" class="m" font-size="12">save cursor + full payload</text>
-<text x="383" y="174" fill="#8b949e" class="m" font-size="12">mark data as untrusted</text>
+<text x="383" y="174" fill="#8b949e" class="m" font-size="12">inline or preview payload</text>
 
 <!-- pi session -->
 <rect x="706" y="80" width="230" height="110" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
@@ -56,7 +56,7 @@
 <rect x="706" y="232" width="230" height="66" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
 <text x="722" y="257" fill="#e6edf3" class="m" font-size="12">tools for the agent</text>
 <text x="722" y="275" fill="#8b949e" class="m" font-size="11">mcp_events_list</text>
-<text x="722" y="291" fill="#8b949e" class="m" font-size="11">mcp_events_(un)subscribe</text>
+<text x="722" y="291" fill="#8b949e" class="m" font-size="11">mcp_events_get / subscribe</text>
 
 <!-- moving event -->
 <circle class="dot" r="5" fill="#d2a8ff">

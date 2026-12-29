@@ -4,20 +4,22 @@ import { DatabaseSync } from "node:sqlite";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { stableStringify, type SubscriptionSpec } from "./config.ts";
-import { formatPages } from "./format.ts";
+import { formatDelivery, formatPages, readPayload } from "./format.ts";
 import type { EventOccurrence } from "./subscription.ts";
 
-export const limits = { pageChars: 64 * 1024, fileBytes: 16 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, files: 1024, freeAfterSweep: 64, quotaWaitMs: 10_000, pending: 4096, subscriptions: 128, seen: 200 };
+export const limits = { pageChars: 64 * 1024, inlineChars: 24 * 1024, previewChars: 512, getChars: 8 * 1024, fileBytes: 16 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, files: 1024, freeAfterSweep: 64, quotaWaitMs: 10_000, pending: 4096, subscriptions: 128, seen: 200, acknowledgedPayloads: 200 };
 export const identity = (value: unknown): string => createHash("sha256").update(stableStringify(value)).digest("hex");
 export interface Receipt { id: string; key: string; server: string; event: string; content: string }
+export interface StoredPayload { key: string; eventId: string; server: string; event: string; json: string; receiptId?: string | null }
 export type IntentSource = "config" | "runtime";
 interface Entry { cursor: string | null; seen: string[]; spec?: SubscriptionSpec; active?: boolean; source?: IntentSource }
-interface Snapshot { version: 2; subscriptions: Record<string, Entry>; pending: Receipt[] }
+interface Snapshot { version: 2; subscriptions: Record<string, Entry>; pending: Receipt[]; payloads?: Record<string, StoredPayload> }
 const empty = (): Snapshot => ({ version: 2, subscriptions: {}, pending: [] });
+const payloadKey = (key: string, eventId: string) => `${key}:${eventId}`;
 
 /**
  * retained: pending pages or a runtime (or 0.1.1) intent; it holds a session slot.
- * cursor: only config-subscription cursors; a closed one is evictable when slots fill.
+ * cursor: config-subscription cursors or acknowledged payloads; evictable when slots fill.
  * empty: nothing to keep; close and sweeps delete it.
  */
 export type StateKind = "retained" | "cursor" | "empty";
@@ -25,7 +27,18 @@ export function classify(s: Snapshot): StateKind {
 	if (s.pending.length) return "retained";
 	const active = Object.values(s.subscriptions).filter((e) => e.active && e.spec);
 	if (active.some((e) => e.source !== "config")) return "retained";
+	if (Object.keys(s.payloads ?? {}).length) return "cursor";
 	return active.some((e) => e.cursor !== null || e.seen.length) ? "cursor" : "empty";
+}
+
+/** Older snapshots encode the link in the hash prefix of the pending receipt ID. */
+function restorePayloadReceipts(snapshot: Snapshot): void {
+	const legacy = Object.values(snapshot.payloads ?? {}).filter((p) => p.receiptId === undefined);
+	if (!legacy.length) return;
+	const receipts = new Map(snapshot.pending.map((r) => [payloadKey(r.key, r.id.split(":", 1)[0]), r.id]));
+	for (const payload of legacy) {
+		payload.receiptId = receipts.get(payloadKey(payload.key, identity(payload.eventId))) ?? null;
+	}
 }
 
 /** SQLite supplies OS locks released on process death, without stale-PID reclaim races. */
@@ -118,7 +131,7 @@ function admit(root: string, own: string): string[] {
 		} finally { owner.release(true); }
 	}
 	if (real >= limits.files) throw new Error(`mcp-events session slots full: ${real} sessions hold pending events or runtime subscriptions; consume or unsubscribe them, then retry`);
-	// Oldest closed cursor-only state goes first; pending pages and runtime intents are never evicted.
+	// Oldest closed cursor or payload state goes first; pending pages and runtime intents are never evicted.
 	idle.sort((a, b) => a.mtime - b.mtime);
 	const evicted = idle.slice(0, Math.max(0, real + idle.length - (limits.files - limits.freeAfterSweep))).map((e) => e.name);
 	for (const name of evicted) { remove(join(root, `${name}.json`)); remove(join(root, `${name}.json.tmp`)); }
@@ -137,7 +150,7 @@ export class StateStore {
 	private staged?: Snapshot;
 	private owner?: OwnerLock;
 	readonly path: string;
-	/** Closed sessions' cursor-only state removed to admit this one. */
+	/** Closed sessions' cursor or payload state removed to admit this one. */
 	readonly evicted: string[] = [];
 
 	constructor(path: string) {
@@ -157,7 +170,8 @@ export class StateStore {
 			if (existsSync(`${path}.tmp`)) unlinkSync(`${path}.tmp`);
 			if (existsSync(path) && statSync(path).size > limits.fileBytes) throw new Error("mcp-events state exceeds its size limit; preserve it for repair");
 			const loaded = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : empty();
-			if (loaded?.version !== 2 || !loaded.subscriptions || !Array.isArray(loaded.pending)) throw new Error("invalid mcp-events state; preserve the file and repair it before resuming");
+			if (loaded?.version !== 2 || !loaded.subscriptions || !Array.isArray(loaded.pending) || (loaded.payloads != null && (typeof loaded.payloads !== "object" || Array.isArray(loaded.payloads)))) throw new Error("invalid mcp-events state; preserve the file and repair it before resuming");
+			restorePayloadReceipts(loaded);
 			this.committed = loaded;
 		} catch (err) { this.close(false); throw err; }
 	}
@@ -166,6 +180,21 @@ export class StateStore {
 		return !!this.committed.subscriptions[key]?.seen.includes(eventId) || this.pending.some((r) => r.key === key && r.id.startsWith(`${identity(eventId)}:`));
 	}
 	get pending(): readonly Receipt[] { return this.committed.pending; }
+	payloads(eventId: string): StoredPayload[] {
+		return Object.values(this.committed.payloads ?? {}).filter((p) => p.eventId === eventId);
+	}
+	readPayload(eventId: string, opts: { server?: string; path?: string; offset?: number; limit?: number } = {}) {
+		const found = this.payloads(eventId).filter((p) => !opts.server || p.server === opts.server);
+		if (!found.length) throw new Error(`no stored payload for eventId ${eventId}`);
+		const { json, server } = found[0];
+		if (found.some((p) => p.json !== json)) {
+			if (!opts.server && found.some((p) => p.server !== server)) {
+				throw new Error(`eventId ${eventId} matches different stored payloads; pass server`);
+			}
+			throw new Error(`eventId ${eventId} matches different stored payloads on server ${server}`);
+		}
+		return readPayload(json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
+	}
 	/** Active intents. Entries from 0.1.1 have no source and count as runtime intents. */
 	get intents(): { key: string; spec: SubscriptionSpec; source: IntentSource }[] {
 		return Object.entries(this.committed.subscriptions).filter(([, e]) => e.active && e.spec).map(([key, e]) => ({ key, spec: e.spec!, source: e.source ?? "runtime" }));
@@ -191,10 +220,11 @@ export class StateStore {
 				e.seen.push(event.eventId);
 			}
 			for (const event of fresh) {
-				for (const content of formatPages(spec.server, spec.event, [event], false)) {
-					if (content.length > limits.pageChars) throw new Error("MCP event metadata exceeds the page limit; event not accepted; cursor not advanced");
-					added.push({ id: `${identity(event.eventId)}:${randomUUID()}`, key, server: spec.server, event: spec.event, content });
-				}
+				const page = formatDelivery(spec.server, spec.event, event, Math.min(limits.inlineChars, limits.pageChars));
+				if (page.content.length > limits.pageChars) throw new Error("MCP event metadata exceeds the page limit; event not accepted; cursor not advanced");
+				const id = `${identity(event.eventId)}:${randomUUID()}`;
+				added.push({ id, key, server: spec.server, event: spec.event, content: page.content });
+				if (page.payload) (next.payloads ??= {})[payloadKey(key, event.eventId)] = { key, eventId: event.eventId, server: spec.server, event: spec.event, json: page.payload, receiptId: id };
 			}
 			if (gap) added.push({ id: randomUUID(), key, server: spec.server, event: spec.event, content: formatPages(spec.server, spec.event, [], true)[0] });
 			next.pending.push(...added);
@@ -205,13 +235,29 @@ export class StateStore {
 	}
 	acknowledge(ids: ReadonlySet<string>): void {
 		if (!this.pending.some((r) => ids.has(r.id))) return;
-		this.change((next) => { next.pending = next.pending.filter((r) => !ids.has(r.id)); }, true);
+		this.change((next) => {
+			next.pending = next.pending.filter((r) => !ids.has(r.id));
+			const payloads = next.payloads;
+			if (!payloads) return;
+			for (const [key, payload] of Object.entries(payloads)) {
+				if (payload.receiptId == null || !ids.has(payload.receiptId)) continue;
+				// Move the payload to the end of the acknowledgement order persisted on disk.
+				delete payloads[key];
+				payload.receiptId = null;
+				payloads[key] = payload;
+			}
+		}, true);
 	}
 	/** Failure preserves staged state. A later flush retries the same write. */
 	flush(): void {
 		if (!this.staged) return;
-		const data = `${JSON.stringify(this.staged)}\n`;
-		const bytes = Buffer.byteLength(data);
+		this.prunePayloads(this.staged);
+		let data = `${JSON.stringify(this.staged)}\n`;
+		let bytes = Buffer.byteLength(data);
+		if (bytes > limits.fileBytes && this.prunePayloads(this.staged, bytes - limits.fileBytes)) {
+			data = `${JSON.stringify(this.staged)}\n`;
+			bytes = Buffer.byteLength(data);
+		}
 		if (bytes > limits.fileBytes || this.staged.pending.length > limits.pending || Object.keys(this.staged.subscriptions).length > limits.subscriptions) throw new Error("mcp-events session quota full; pending events retained; pause source or consume pending pages");
 		const root = dirname(this.path);
 		const unlock = lock(join(root, ".quota.sqlite"));
@@ -258,5 +304,22 @@ export class StateStore {
 	}
 	private entry(next: Snapshot, key: string): Entry {
 		return (next.subscriptions[key] ??= { cursor: null, seen: [] });
+	}
+	/** Pending payloads carry their receipt ID. Evict acknowledged payloads in insertion order. */
+	private prunePayloads(next: Snapshot, bytesToFree = 0): boolean {
+		if (!next.payloads) return false;
+		const acknowledged = Object.entries(next.payloads).filter(([, payload]) => payload.receiptId === null);
+		let excess = acknowledged.length - limits.acknowledgedPayloads;
+		let removed = false;
+		for (const [id, payload] of acknowledged) {
+			if (excess <= 0 && bytesToFree <= 0) break;
+			// An entry and its separator. Removing the last entry also removes the payload map.
+			if (bytesToFree > 0) bytesToFree -= Buffer.byteLength(JSON.stringify({ [id]: payload })) - 1;
+			delete next.payloads[id];
+			excess--;
+			removed = true;
+		}
+		if (!Object.keys(next.payloads).length) delete next.payloads;
+		return removed;
 	}
 }
