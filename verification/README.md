@@ -67,7 +67,7 @@ stateDiagram-v2
   s6 --> s9: commit cleanup
 ```
 
-This is a finite safety model, not an exactly-once or liveness proof. It abstracts event bytes, quota arithmetic, transport framing, disk hardware, server retention, compaction, branch editing and external actions. Real tests cover multiple events, fragmentation, disk failure, quota backpressure, live config changes, reload/resume and concurrent clients. See [delivery bounds](../docs/durability.md).
+This is a finite safety model, not an exactly-once or liveness proof. It abstracts event bytes, quota arithmetic, transport framing, disk hardware, server retention, compaction, branch editing and external actions. Real tests cover multiple events, whole and incomplete payloads, disk failure, quota backpressure, live config changes, reload/resume and concurrent clients. See [delivery bounds](../docs/durability.md).
 
 ## Lock-file ownership model
 

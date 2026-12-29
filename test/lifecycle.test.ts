@@ -107,7 +107,7 @@ for (const mode of ["push", "poll"] as const) {
 		await a.command("prompt"); await waitFor(() => f.modelRequests.length > 0 || a.messages.some((m) => m.type === "prompt_error"), 10000);
 		assert(f.modelRequests.length > 0, JSON.stringify(a.messages));
 		await a.command("subscribe", { server: "fixture", event: "changed", delivery: mode });
-		await waitFor(() => f.snapshots()[0].pending.length >= 13, 10000);
+		await waitFor(() => f.snapshots()[0].pending.length >= 11, 10000);
 		assert(!readFileSync(a.ready.file, "utf8").includes('"customType":"mcp-event"'), "busy queue is not a transcript receipt");
 		a.child.kill("SIGKILL"); await new Promise((r) => a.child.once("exit", r));
 		// Resume without releasing the held model: outbox replay alone reaches message_end.
@@ -124,12 +124,11 @@ for (const mode of ["push", "poll"] as const) {
 		assert.equal(b.ready.id, a.ready.id);
 		await waitFor(() => f.snapshots()[0].pending.length === 0, 15000);
 		const entries = readFileSync(a.ready.file, "utf8").trim().split("\n").map((s) => JSON.parse(s)).filter((e) => e.customType === "mcp-event");
-		assert.equal(entries.length, 13);
+		assert.equal(entries.length, 11);
 		const contents = entries.map((e) => e.content).join("\n");
-		for (let i = 1; i <= 10; i++) assert(contents.includes(`TAIL-${i}`));
-		const fragments = entries.filter((e) => e.content.includes("<mcp-event-fragment"));
-		const whole = JSON.parse(fragments.map((e) => JSON.parse(e.content.split("\n")[1])).join(""));
-		assert.deepEqual(whole.data, events[10].data); assert.equal(whole.eventId, events[10].eventId);
+		for (let i = 1; i <= 11; i++) assert(contents.includes(`TAIL-${i}`));
+		assert.equal(contents.includes("<mcp-event-fragment"), false);
+		assert(contents.includes("x".repeat(21000)), "the 21,000-character payload is delivered whole");
 		assert(f.modelRequests.some((r) => JSON.stringify(r.messages).includes("TAIL-11")), "full tail reaches an actual model HTTP request");
 		await b.command("reload");
 		assert(b.messages.some((m) => m.type === "start" && m.reason === "reload" && m.id === a.ready.id));
@@ -147,7 +146,7 @@ for (const mode of ["push", "poll"] as const) {
 		await waitFor(() => f.snapshots().every((s) => s.pending.length === 0) && f.snapshots().some((s) => Object.values(s.subscriptions).filter((e: any) => e.seen.length === 11).length === 2), 15000);
 		assert(f.requests.some((r) => r.url === "/different-endpoint" && (r.method === "events/poll" || r.method === "events/stream") && r.params.cursor === null));
 		await b.command("shutdown");
-		console.log(`${mode}: independent HTTP client + real Pi queue/message_end/SIGKILL/restart/reload/new/resume; 13 complete pages persisted`);
+		console.log(`${mode}: independent HTTP client + real Pi queue/message_end/SIGKILL/restart/reload/new/resume; 11 complete pages persisted`);
 	});
 }
 
@@ -156,11 +155,11 @@ test("real Pi concurrent consumers keep independent pending events", { timeout: 
 	const a = await f.start(); await a.command("prompt");
 	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().some((s) => s.pending.length === 13), 10000);
+	await waitFor(() => f.snapshots().some((s) => s.pending.length === 11), 10000);
 	const b = await f.start(); await b.command("prompt");
 	await waitFor(() => f.modelRequests.length > 1, 10000);
 	await b.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 13), 10000);
+	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 11), 10000);
 	assert.notEqual(a.ready.id, b.ready.id);
 	assert(!readFileSync(a.ready.file, "utf8").includes('"customType":"mcp-event"'));
 	assert(!readFileSync(b.ready.file, "utf8").includes('"customType":"mcp-event"'));
@@ -171,16 +170,16 @@ test("real Pi live config disable retires a stream and endpoint changes isolate 
 	const a = await f.start(); await a.command("prompt");
 	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots()[0].pending.length === 13, 10000);
+	await waitFor(() => f.snapshots()[0].pending.length === 11, 10000);
 	const original = f.streams.at(-1)!;
 	await a.command("config", { url: `${f.url}/mcp`, enabled: false });
 	await waitFor(() => original.res.destroyed, 10000);
 	f.note(original.res, original.id, "event", { eventId: "after-disable", name: "changed", data: {}, cursor: "bad" });
 	await new Promise((r) => setTimeout(r, 100));
-	assert.equal(f.snapshots()[0].pending.length, 13);
+	assert.equal(f.snapshots()[0].pending.length, 11);
 	await a.command("config", { url: `${f.url}/other`, headers: { "x-fixture": "new" } });
 	await waitFor(() => f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null), 15000);
-	await waitFor(() => f.snapshots()[0].pending.length === 26, 15000);
+	await waitFor(() => f.snapshots()[0].pending.length === 22, 15000);
 	assert(f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null));
 	assert.equal(Object.keys(f.snapshots()[0].subscriptions).length, 2);
 });
