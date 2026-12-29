@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -98,6 +99,18 @@ test("pending dedupe survives the recent-id bound; empty gaps are durable", (t) 
 	assert(state.hasSeen("k", "e0"));
 	assert.equal(state.accept("k", spec, [event("e0")], false, "c2").length, 0);
 	state.accept("k", spec, [], true, "gap"); assert.match(state.pending.at(-1)!.content, /gap/);
+});
+
+test("Windows durable writes succeed when directory fsync raises EPERM", () => {
+	const run = (mode: string) => {
+		const result = spawnSync(process.execPath, [join(import.meta.dirname, "directory-fsync-worker.ts"), mode], { encoding: "utf8" });
+		assert.equal(result.status, 0, `${result.stderr}${result.stdout}`);
+		return JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+	};
+	const win = run("win32-eperm");
+	assert.equal(win.ok, true); assert.equal(win.dirFsyncs, 0); assert(win.fileFsyncs > 0);
+	const posix = run("posix");
+	assert.equal(posix.ok, true); assert(posix.dirFsyncs > 0); assert(posix.fileFsyncs > 0);
 });
 
 test("receipt requires exact complete disk entry, matching session, and not just message_end", (t) => {

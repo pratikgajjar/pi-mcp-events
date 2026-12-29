@@ -114,6 +114,8 @@ function admit(root: string, own: string): string[] {
 	return evicted;
 }
 export function syncDirectory(path: string): void {
+	// Windows cannot fsync a directory handle opened read-only; FlushFileBuffers raises EPERM.
+	if (process.platform === "win32") return;
 	const fd = openSync(path, "r");
 	try { fsyncSync(fd); } finally { closeSync(fd); }
 }
