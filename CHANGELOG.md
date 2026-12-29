@@ -6,6 +6,8 @@
 - Session lock files are closed before they are removed, so Windows can delete them. Unlinking an open SQLite lock file raised `EBUSY` and blocked cleanup.
 - Windows CI waits longer for Pi lifecycle delivery and closes live stores before temp-dir cleanup.
 - Outbox commits retry the atomic rename on Windows when another process still has the snapshot open.
+- `/mcp-events` lists skipped MCP servers and the skip reasons, matching `mcp_events_list`.
+- `mcp-events.json` entries with an invalid `delivery`, `arguments`, or `maxAgeMs` keep the previous fallback and now warn with the server, event, field, and value.
 
 ## [0.3.0]
 
