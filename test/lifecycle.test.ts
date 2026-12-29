@@ -70,7 +70,10 @@ async function fixture(t: TestContext, mode: "push" | "poll") {
 	};
 	const root = join(dir, "mcp-events");
 	const files = (suffix: string) => existsSync(root) ? readdirSync(root).filter((f) => f.endsWith(suffix)).sort() : [];
-	const snapshots = () => readdirSync(join(dir, "mcp-events")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "mcp-events", f), "utf8")));
+	const snapshots = () => {
+		try { return readdirSync(join(dir, "mcp-events")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "mcp-events", f), "utf8"))); }
+		catch { return []; }
+	};
 	return { dir, url, root, files, requests, modelRequests, start, snapshots, block: (method: string) => { blockedMethod = method; }, releaseStartup: () => { blockedMethod = ""; for (const resolve of startupWaiters.splice(0)) resolve(); }, release: () => { hold = false; for (const res of held.splice(0)) complete(res); }, note, streams };
 }
 

@@ -56,6 +56,17 @@ function tryLock(path: string): OwnerLock | undefined {
 	};
 }
 const remove = (path: string) => { try { unlinkSync(path); } catch {} };
+/** Windows cannot replace a destination another process still has open; retry briefly. */
+function replaceFile(from: string, to: string): void {
+	for (let attempt = 0; ; attempt++) {
+		try { renameSync(from, to); return; }
+		catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (process.platform !== "win32" || attempt >= 40 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw err;
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+		}
+	}
+}
 const consumerName = (file: string) => file.endsWith(".json") ? file.slice(0, -5) : file.endsWith(".json.lock") ? file.slice(0, -10) : undefined;
 
 /**
@@ -212,7 +223,7 @@ export class StateStore {
 			if ((bytes > oldBytes && total - oldBytes - tempBytes + bytes > limits.totalBytes) || total - tempBytes + bytes > limits.totalBytes + limits.fileBytes) throw new Error("mcp-events disk quota full; no pending events evicted; archive inactive session state explicitly");
 			const fd = openSync(`${this.path}.tmp`, "w", 0o600);
 			try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-			renameSync(`${this.path}.tmp`, this.path);
+			replaceFile(`${this.path}.tmp`, this.path);
 			syncDirectory(root);
 			this.committed = this.staged;
 			this.staged = undefined;
