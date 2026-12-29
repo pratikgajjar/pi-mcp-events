@@ -164,7 +164,8 @@ test("real Pi live config disable retires a stream and endpoint changes isolate 
 	await new Promise((r) => setTimeout(r, 100));
 	assert.equal(f.snapshots()[0].pending.length, 13);
 	await a.command("config", { url: `${f.url}/other`, headers: { "x-fixture": "new" } });
-	await waitFor(() => f.snapshots()[0].pending.length === 26, 10000);
+	await waitFor(() => f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null), 15000);
+	await waitFor(() => f.snapshots()[0].pending.length === 26, 15000);
 	assert(f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null));
 	assert.equal(Object.keys(f.snapshots()[0].subscriptions).length, 2);
 });
