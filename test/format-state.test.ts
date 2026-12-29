@@ -251,7 +251,9 @@ test("slot sweep evicts oldest cursor-only state, never pending or runtime inten
 });
 
 test("summarize shows top-level fields on one line", async () => {
-	const { summarize, collapsedSummary, expandedEventText } = await import("../src/index.ts");
+	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine } = await import("../src/index.ts");
+	const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
+	const paint = { fg: (_token: string, text: string) => `\x1b[31m${text}\x1b[0m` };
 	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build failed · n: 2");
 	assert.equal(summarize({ text: "x".repeat(50) }, 20).length, 20);
 	const whole = `<mcp-event server="ci" name="run.finished" eventId="1" timestamp="">\n{"summary":"ok"}\n</mcp-event>`;
@@ -262,4 +264,9 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.equal(expandedEventText(preview), preview);
 	assert.equal(expandedEventText("x".repeat(4010)).endsWith("…"), true);
 	assert.equal(expandedEventText("x".repeat(4010)).length, 4001);
+	const open = `<mcp-event server="ci" name="run.finished" eventId="run-418" timestamp="t" complete="false" size="32773">`;
+	assert.equal(stripTerminalSequences(colorExpandedLine(open, paint)), open);
+	assert.equal(stripTerminalSequences(colorExpandedLine("</mcp-event>", paint)), "</mcp-event>");
+	assert.equal(stripTerminalSequences(colorExpandedLine("… mcp_events_get for more", paint)), "… mcp_events_get for more");
+	assert.notEqual(colorExpandedLine(open, paint), open);
 });
