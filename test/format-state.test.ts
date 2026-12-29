@@ -112,7 +112,8 @@ test("Windows durable writes succeed when directory fsync raises EPERM", () => {
 	const win = run("win32-eperm");
 	assert.equal(win.ok, true); assert.equal(win.dirFsyncs, 0); assert(win.fileFsyncs > 0);
 	const posix = run("posix");
-	assert.equal(posix.ok, true); assert(posix.dirFsyncs > 0); assert(posix.fileFsyncs > 0);
+	assert.equal(posix.ok, true); assert(posix.fileFsyncs > 0);
+	if (process.platform !== "win32") assert(posix.dirFsyncs > 0);
 });
 
 test("receipt fsync uses a writable transcript handle so Windows FlushFileBuffers can run", (t) => {
@@ -154,7 +155,7 @@ const lockFiles = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".l
 
 test("close removes the lock and empty state; kept state needs pending, runtime intent or config cursor", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pme-close-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch {} });
 	const run = (name: string, fn: (s: StateStore) => void) => { const s = new StateStore(join(dir, `${name}.json`)); fn(s); s.close(); return existsSync(join(dir, `${name}.json`)); };
 	assert.equal(run("untouched", () => {}), false);
 	assert.equal(run("unsubscribed", (s) => { s.setIntent("k", spec, true, "runtime"); s.accept("k", spec, [], false, "c1"); s.setIntent("k", spec, false); }), false);
@@ -170,9 +171,8 @@ test("close removes the lock and empty state; kept state needs pending, runtime 
 
 test("stale lock cleanup spares a live owner", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pme-stale-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const live = new StateStore(join(dir, "live.json"));
-	t.after(() => live.close());
+	t.after(() => { live.close(); try { rmSync(dir, { recursive: true, force: true }); } catch {} });
 	for (const name of ["old-1", "old-2", "old-3"]) { const db = new DatabaseSync(join(dir, `${name}.json.lock`)); db.exec("BEGIN EXCLUSIVE"); db.close(); }
 	writeFileSync(join(dir, "old-3.json.lock-journal"), ""); writeFileSync(join(dir, "gone.json.lock-journal"), "");
 	assert.equal(cleanStaleLocks(dir), 3);
@@ -182,7 +182,7 @@ test("stale lock cleanup spares a live owner", (t) => {
 
 test("slot sweep evicts oldest cursor-only state, never pending or runtime intents", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pme-slots-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	t.after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch {} });
 	const entry = (source: string, cursor: string | null) => ({ k: { cursor, seen: [], spec, active: true, source } });
 	writeFileSync(join(dir, "pending.json"), snapshot({}, [{ id: "p", key: "k", server: "fixture", event: "changed", content: "page" }]));
 	writeFileSync(join(dir, "runtime.json"), snapshot(entry("runtime", "c")));

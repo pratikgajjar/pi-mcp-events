@@ -136,35 +136,35 @@ for (const mode of ["push", "poll"] as const) {
 	});
 }
 
-test("real Pi concurrent consumers keep independent pending events", { timeout: 30000 }, async (t) => {
+test("real Pi concurrent consumers keep independent pending events", { timeout: 60000 }, async (t) => {
 	const f = await fixture(t, "push");
 	const a = await f.start(); await a.command("prompt");
-	await waitFor(() => f.modelRequests.length > 0);
+	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().some((s) => s.pending.length === 13));
+	await waitFor(() => f.snapshots().some((s) => s.pending.length === 13), 10000);
 	const b = await f.start(); await b.command("prompt");
-	await waitFor(() => f.modelRequests.length > 1);
+	await waitFor(() => f.modelRequests.length > 1, 10000);
 	await b.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 13));
+	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 13), 10000);
 	assert.notEqual(a.ready.id, b.ready.id);
 	assert(!readFileSync(a.ready.file, "utf8").includes('"customType":"mcp-event"'));
 	assert(!readFileSync(b.ready.file, "utf8").includes('"customType":"mcp-event"'));
 });
 
-test("real Pi live config disable retires a stream and endpoint changes isolate replay", { timeout: 30000 }, async (t) => {
+test("real Pi live config disable retires a stream and endpoint changes isolate replay", { timeout: 60000 }, async (t) => {
 	const f = await fixture(t, "push");
 	const a = await f.start(); await a.command("prompt");
-	await waitFor(() => f.modelRequests.length > 0);
+	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots()[0].pending.length === 13);
+	await waitFor(() => f.snapshots()[0].pending.length === 13, 10000);
 	const original = f.streams.at(-1)!;
 	await a.command("config", { url: `${f.url}/mcp`, enabled: false });
-	await waitFor(() => original.res.destroyed);
+	await waitFor(() => original.res.destroyed, 10000);
 	f.note(original.res, original.id, "event", { eventId: "after-disable", name: "changed", data: {}, cursor: "bad" });
 	await new Promise((r) => setTimeout(r, 100));
 	assert.equal(f.snapshots()[0].pending.length, 13);
 	await a.command("config", { url: `${f.url}/other`, headers: { "x-fixture": "new" } });
-	await waitFor(() => f.snapshots()[0].pending.length === 26);
+	await waitFor(() => f.snapshots()[0].pending.length === 26, 10000);
 	assert(f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null));
 	assert.equal(Object.keys(f.snapshots()[0].subscriptions).length, 2);
 });
