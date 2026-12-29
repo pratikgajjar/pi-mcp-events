@@ -42,6 +42,13 @@ Each event arrives as an `<mcp-event>` element with the server, event name, id, 
 - SSE transport and `"auth"` provider tokens are not supported.
 - Disk state, quotas, and recovery: [docs/durability.md](./docs/durability.md).
 
+## Related projects
+
+- pi's built-in MCP has tools, resources, and tool-list changes, and no events. This extension adds events on the same `mcp.json` servers and sign-ins, in every project, with no adapter.
+- [@sanity-labs/pi-mcp-events](https://github.com/sanity-labs/pi-mcp-events) adds signed webhooks and reads servers from a per-project `.pi/mcp-events.json`.
+- [@realmikekelly/pi-mcp-events](https://github.com/mikekelly/pi-mcp-events) needs `pi-mcp-adapter` 5.1.0+, which replaces pi's built-in MCP.
+- [richardanaya/pi-mcp-extensions](https://github.com/richardanaya/pi-mcp-extensions) is five separate packages: skills, tasks, apps, events, and elicitations.
+
 ## License
 
 MIT
