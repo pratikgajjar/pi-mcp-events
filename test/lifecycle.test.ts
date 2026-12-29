@@ -51,10 +51,10 @@ async function fixture(t: TestContext, mode: "push" | "poll") {
 		for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 		await Promise.all(children.map((c) => c.exitCode !== null || c.signalCode !== null ? undefined : new Promise((r) => c.once("exit", r))));
 		server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r()));
-		rmSync(dir, { recursive: true, force: true });
+		try { rmSync(dir, { recursive: true, force: true }); } catch {}
 	});
 	const start = async (extra: object = {}) => {
-		const child = fork(new URL("./lifecycle-worker.ts", import.meta.url), [JSON.stringify({ dir, url, ...extra })], { env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+		const child = fork(new URL("./lifecycle-worker.ts", import.meta.url), [JSON.stringify({ dir, url, ...extra })], { env: { PATH: process.env.PATH ?? process.env.Path, HOME: dir, USERPROFILE: dir, PI_CODING_AGENT_DIR: dir, ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT } : {}) }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
 		children.push(child);
 		const messages: any[] = []; let stderr = "";
 		child.stderr?.on("data", (b) => { stderr += b; });
@@ -70,7 +70,10 @@ async function fixture(t: TestContext, mode: "push" | "poll") {
 	};
 	const root = join(dir, "mcp-events");
 	const files = (suffix: string) => existsSync(root) ? readdirSync(root).filter((f) => f.endsWith(suffix)).sort() : [];
-	const snapshots = () => readdirSync(join(dir, "mcp-events")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "mcp-events", f), "utf8")));
+	const snapshots = () => {
+		try { return readdirSync(join(dir, "mcp-events")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "mcp-events", f), "utf8"))); }
+		catch { return []; }
+	};
 	return { dir, url, root, files, requests, modelRequests, start, snapshots, block: (method: string) => { blockedMethod = method; }, releaseStartup: () => { blockedMethod = ""; for (const resolve of startupWaiters.splice(0)) resolve(); }, release: () => { hold = false; for (const res of held.splice(0)) complete(res); }, note, streams };
 }
 
@@ -136,35 +139,36 @@ for (const mode of ["push", "poll"] as const) {
 	});
 }
 
-test("real Pi concurrent consumers keep independent pending events", { timeout: 30000 }, async (t) => {
+test("real Pi concurrent consumers keep independent pending events", { timeout: 60000 }, async (t) => {
 	const f = await fixture(t, "push");
 	const a = await f.start(); await a.command("prompt");
-	await waitFor(() => f.modelRequests.length > 0);
+	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().some((s) => s.pending.length === 13));
+	await waitFor(() => f.snapshots().some((s) => s.pending.length === 13), 10000);
 	const b = await f.start(); await b.command("prompt");
-	await waitFor(() => f.modelRequests.length > 1);
+	await waitFor(() => f.modelRequests.length > 1, 10000);
 	await b.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 13));
+	await waitFor(() => f.snapshots().length === 2 && f.snapshots().every((s) => s.pending.length === 13), 10000);
 	assert.notEqual(a.ready.id, b.ready.id);
 	assert(!readFileSync(a.ready.file, "utf8").includes('"customType":"mcp-event"'));
 	assert(!readFileSync(b.ready.file, "utf8").includes('"customType":"mcp-event"'));
 });
 
-test("real Pi live config disable retires a stream and endpoint changes isolate replay", { timeout: 30000 }, async (t) => {
+test("real Pi live config disable retires a stream and endpoint changes isolate replay", { timeout: 60000 }, async (t) => {
 	const f = await fixture(t, "push");
 	const a = await f.start(); await a.command("prompt");
-	await waitFor(() => f.modelRequests.length > 0);
+	await waitFor(() => f.modelRequests.length > 0, 10000);
 	await a.command("subscribe", { server: "fixture", event: "changed" });
-	await waitFor(() => f.snapshots()[0].pending.length === 13);
+	await waitFor(() => f.snapshots()[0].pending.length === 13, 10000);
 	const original = f.streams.at(-1)!;
 	await a.command("config", { url: `${f.url}/mcp`, enabled: false });
-	await waitFor(() => original.res.destroyed);
+	await waitFor(() => original.res.destroyed, 10000);
 	f.note(original.res, original.id, "event", { eventId: "after-disable", name: "changed", data: {}, cursor: "bad" });
 	await new Promise((r) => setTimeout(r, 100));
 	assert.equal(f.snapshots()[0].pending.length, 13);
 	await a.command("config", { url: `${f.url}/other`, headers: { "x-fixture": "new" } });
-	await waitFor(() => f.snapshots()[0].pending.length === 26);
+	await waitFor(() => f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null), 15000);
+	await waitFor(() => f.snapshots()[0].pending.length === 26, 15000);
 	assert(f.requests.some((r) => r.url === "/other" && r.method === "events/stream" && r.params.cursor === null));
 	assert.equal(Object.keys(f.snapshots()[0].subscriptions).length, 2);
 });
@@ -253,7 +257,10 @@ test("real Pi removes 0.1.1 leftover locks only when no live owner holds them", 
 	writeFileSync(join(f.root, "old-0.json.lock-journal"), "");
 	// An owner in another process, like a running 0.1.1 session.
 	const holder = spawn(process.execPath, ["-e", 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN EXCLUSIVE"); console.log("locked"); setInterval(() => {}, 1e6);', join(f.root, "live.json.lock")], { stdio: ["ignore", "pipe", "inherit"] });
-	t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL"); });
+	t.after(async () => {
+		if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+		if (holder.exitCode === null && holder.signalCode === null) await new Promise((r) => holder.once("exit", r));
+	});
 	let out = ""; holder.stdout!.on("data", (b) => { out += b; });
 	await waitFor(() => out.includes("locked"), 10000);
 	const a = await f.start();

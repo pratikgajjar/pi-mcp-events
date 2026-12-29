@@ -42,7 +42,7 @@ const replays = [
 	{ name: "LateStart", file: "src/subscription.ts", transform: (code) => code.replaceAll("if (this.stopped) break;", "// broken: no post-await fence").replace("if (this.stopped) return Promise.resolve();", "// broken: no push fence"), test: "lifecycle.test.ts", pattern: "real HTTP unsubscribe" },
 	{ name: "SharedKey", file: "src/index.ts", from: "identity({ session: c.sessionManager.getSessionId(), file: c.sessionManager.getSessionFile() ?? null })", to: 'identity("shared")', test: "lifecycle.test.ts", pattern: "real Pi concurrent consumers" },
 	{ name: "UnlinkUnheld", file: "src/state.ts", from: "if (!owner) continue;", to: "if (!owner) { rmSync(file, { force: true }); continue; }", test: "format-state.test.ts", pattern: "stale lock cleanup spares" },
-	{ name: "KeepLockOnClose", file: "src/state.ts", from: "owner.release(true);\n\t\t\tunlock();", to: "owner.release(false);\n\t\t\tunlock();", test: "lifecycle.test.ts", pattern: "empty sessions leave no lock" },
+	{ name: "KeepLockOnClose", file: "src/state.ts", from: "try { owner.release(true); } finally { unlock(); }", to: "try { owner.release(false); } finally { unlock(); }", test: "lifecycle.test.ts", pattern: "empty sessions leave no lock" },
 	{ name: "EvictPending", file: "src/state.ts", from: 'if (s.pending.length) return "retained";', to: "", test: "format-state.test.ts", pattern: "slot sweep evicts" },
 	{ name: "ForgetDirty", file: "src/state.ts", from: "this.staged = undefined;\n\t\t} finally { unlock(); }", to: "this.staged = undefined;\n\t\t} catch (err) { this.staged = undefined; throw err; } finally { unlock(); }", test: "format-state.test.ts", pattern: "failed flush preserves" },
 ];
