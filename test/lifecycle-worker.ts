@@ -44,7 +44,7 @@ process.on("message", async (raw) => {
 		let result: unknown;
 		switch (command.action) {
 			case "prompt": void runtime.session.prompt(command.params ?? "hold").catch((e) => send({ type: "prompt_error", message: e.message })); break;
-			case "subscribe": case "unsubscribe": case "list": {
+			case "subscribe": case "unsubscribe": case "list": case "get": {
 				const name = `mcp_events_${command.action}`;
 				const tool = runtime.session.agent.state.tools.find((t) => t.name === name);
 				if (!tool) throw new Error(`missing tool ${name}`);

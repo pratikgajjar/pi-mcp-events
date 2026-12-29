@@ -25,13 +25,41 @@ test("format keeps mcp-event tags, escapes wrappers, and never omits event 11 or
 	assert.match(text, /gap="true"/); assert.match(text, /^<mcp-event /);
 	assert.match(text, /eventId="e10"/); assert.equal(text.split("TAIL").length, 12);
 	assert.equal(text.split("</mcp-event>").length, 13); assert.match(text, /\\u003c\/mcp-event>/);
-	const big = { ...event("big"), data: { text: "😀<".repeat(12000), tail: "TAIL" } };
+	const big = { ...event("big"), data: { text: "😀<".repeat(1500), tail: "TAIL" } };
 	const pages = formatPages("fixture", "changed", [big], false);
-	assert(pages.length > 1);
-	assert(pages.every((page) => page.startsWith("<mcp-event-fragment ") && !page.includes("untrusted input")));
-	const json = pages.map((page) => JSON.parse(page.split("\n")[1])).join("");
-	assert.deepEqual(JSON.parse(json), big);
-	assert(pages.every((page) => page.length < 24000));
+	assert.equal(pages.length, 1);
+	assert.match(pages[0], /^<mcp-event /); assert.equal(pages[0].includes("<mcp-event-fragment"), false);
+	assert.equal(pages[0].includes("complete=\"false\""), false);
+	assert.match(pages[0], /TAIL/); assert.match(pages[0], /\\u003c/);
+	assert(pages[0].length < limits.inlineChars);
+	const oversized = formatPages("fixture", "changed", [{ ...event("huge"), data: { text: "😀<".repeat(4000), tail: "TAIL" } }], false);
+	assert.equal(oversized.length, 1); assert.match(oversized[0], /complete="false"/); assert.match(oversized[0], /size="/);
+	assert.match(oversized[0], /Incomplete preview/); assert.equal(oversized[0].includes("TAIL"), false);
+	assert.equal(oversized[0].includes("truncated="), false);
+});
+
+test("oversized payloads stay stored and mcp-event pages carry a short preview", (t) => {
+	const { state } = setup(t);
+	const prior = limits.inlineChars; limits.inlineChars = 200;
+	try {
+		state.accept("k", spec, [{ ...event("huge"), data: { text: "Z".repeat(800), tail: "TAIL-HUGE", nested: { n: 7 } } }], false, "c1");
+		const page = state.pending[0].content;
+		assert.match(page, /complete="false"/); assert.match(page, /size="/); assert.match(page, /"complete":false/); assert.match(page, /"preview":/);
+		assert.match(page, /Incomplete preview/);
+		assert.equal(page.includes("truncated="), false); assert.equal(page.includes("TAIL-HUGE"), false);
+		const full = JSON.stringify({ text: "Z".repeat(800), tail: "TAIL-HUGE", nested: { n: 7 } }).replace(/</g, "\\u003c");
+		const first = state.readPayload("huge", { limit: 40 });
+		assert.equal(first.text, full.slice(0, 40)); assert.equal(first.more, true); assert.equal(first.complete, false); assert.equal(first.size, full.length);
+		assert.equal(first.remaining, full.length - 40); assert.match(first.notice ?? "", /Incomplete page/);
+		const rest = state.readPayload("huge", { offset: 40, limit: full.length });
+		assert.equal(first.text + rest.text, full); assert.equal(rest.more, false); assert.equal(rest.remaining, 0);
+		assert.equal(state.readPayload("huge", { path: "nested.n" }).text, "7");
+		assert.equal(state.readPayload("huge", { path: "/tail", offset: 0, limit: 4 }).text, "TAIL");
+		assert.equal(state.readPayload("huge", { path: "/tail", offset: 0, limit: 4 }).more, true);
+		state.acknowledge(new Set([state.pending[0].id]));
+		assert.equal(state.readPayload("huge", { path: "tail" }).text, "TAIL-HUGE");
+		assert.equal(state.readPayload("huge", { path: "tail" }).complete, true);
+	} finally { limits.inlineChars = prior; }
 });
 
 test("cursor and all pending data survive restart without queue consumption", (t) => {
