@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2]
+
+- Fixed startup on Windows. Directory `fsync` raised `EPERM`; durable writes now skip that directory flush and still fsync the file.
+
 ## [0.2.1]
 
 - A page kept from before a restart waits until pi has asked extensions for their skills. It could start a turn before that, and the model got a prompt without those skills.
