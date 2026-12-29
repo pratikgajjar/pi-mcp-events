@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +127,16 @@ test("receipt fsync uses a writable transcript handle so Windows FlushFileBuffer
 		try { assert.throws(() => fsyncSync(fd), (err: NodeJS.ErrnoException) => err.code === "EPERM"); }
 		finally { closeSync(fd); }
 	}
+});
+
+test("receipt scan accepts a matching entry from a read-only POSIX transcript", { skip: process.platform === "win32" }, (t) => {
+	const { state, dir } = setup(t);
+	state.accept("k", spec, [event("one")], false, "c1");
+	const receipt = state.pending[0], transcript = join(dir, "session.jsonl");
+	const entry = { type: "custom_message", customType: "mcp-event", details: { receiptId: receipt.id }, content: receipt.content };
+	writeFileSync(transcript, `${JSON.stringify({ type: "session", id: "s" })}\n${JSON.stringify(entry)}\n`);
+	chmodSync(transcript, 0o444);
+	assert.deepEqual([...persistedReceipts(transcript, "s", state.pending)], [receipt.id]);
 });
 
 test("receipt requires exact complete disk entry, matching session, and not just message_end", (t) => {

@@ -8,8 +8,8 @@ export function persistedReceipts(path: string | undefined, sessionId: string, p
 	const found = new Set<string>();
 	if (!path || !pending.length) return found;
 	let fd: number;
-	// "r+" keeps GENERIC_WRITE so Windows FlushFileBuffers can fsync; POSIX fsync works on either mode.
-	try { fd = openSync(path, "r+"); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return found; throw err; }
+	// Windows FlushFileBuffers requires GENERIC_WRITE. POSIX fsync works on a read-only handle.
+	try { fd = openSync(path, process.platform === "win32" ? "r+" : "r"); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return found; throw err; }
 	try {
 		const expected = new Map(pending.map((r) => [r.id, r.content]));
 		const decoder = new StringDecoder("utf8");

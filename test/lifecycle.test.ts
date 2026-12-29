@@ -70,10 +70,22 @@ async function fixture(t: TestContext, mode: "push" | "poll") {
 	};
 	const root = join(dir, "mcp-events");
 	const files = (suffix: string) => existsSync(root) ? readdirSync(root).filter((f) => f.endsWith(suffix)).sort() : [];
-	const snapshots = () => {
-		try { return readdirSync(join(dir, "mcp-events")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "mcp-events", f), "utf8"))); }
-		catch { return []; }
+	const retryDelay = new Int32Array(new SharedArrayBuffer(4));
+	const retrySnapshotRead = <T>(read: () => T): T => {
+		for (let attempt = 0; ; attempt++) {
+			try { return read(); }
+			catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				const transient = code === "ENOENT" || (process.platform === "win32" && (code === "EBUSY" || code === "EPERM" || code === "EACCES"));
+				if (!transient || attempt >= 10) throw err;
+				// State writes run in the child, so they can finish while this synchronous read waits.
+				Atomics.wait(retryDelay, 0, 0, 25);
+			}
+		}
 	};
+	const snapshots = () => retrySnapshotRead(() => readdirSync(root))
+		.filter((f) => f.endsWith(".json"))
+		.map((f) => JSON.parse(retrySnapshotRead(() => readFileSync(join(root, f), "utf8"))));
 	return { dir, url, root, files, requests, modelRequests, start, snapshots, block: (method: string) => { blockedMethod = method; }, releaseStartup: () => { blockedMethod = ""; for (const resolve of startupWaiters.splice(0)) resolve(); }, release: () => { hold = false; for (const res of held.splice(0)) complete(res); }, note, streams };
 }
 
