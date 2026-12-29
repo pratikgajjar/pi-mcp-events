@@ -21,6 +21,10 @@ const VERSION = (() => {
 	}
 })();
 
+function escapeTerminalControls(text: string): string {
+	return text.replace(/[\x00-\x1f\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /** One line for the TUI: top-level fields as `key: value`, else JSON. */
 export function summarize(data: unknown, max: number): string {
 	let line: string;
@@ -31,7 +35,7 @@ export function summarize(data: unknown, max: number): string {
 	} else {
 		line = JSON.stringify(data ?? null);
 	}
-	line = line.replace(/\s+/g, " ");
+	line = escapeTerminalControls(line).replace(/\s+/g, " ");
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
@@ -49,9 +53,17 @@ export function collapsedSummary(content: string): string {
 	return incomplete ? `preview · ${formatSize(size)} · incomplete · ${line}` : line;
 }
 
-/** The expanded TUI text is the model-visible mcp-event, capped for the terminal. */
+/** Escape controls and cap the expanded text, preserving the envelope's line breaks. */
 export function expandedEventText(content: string, max = 4000): string {
-	return content.length > max ? `${content.slice(0, max)}…` : content;
+	const bodyStart = content.startsWith("<mcp-event") ? content.indexOf(">") + 1 : 0;
+	const escaped = escapeTerminalControls(content.slice(0, bodyStart))
+		+ content.slice(bodyStart).split("\n").map(escapeTerminalControls).join("\n");
+	if (escaped.length <= max) return escaped;
+	const escapeStart = escaped.lastIndexOf("\\", max - 1);
+	if (escapeStart >= 0 && max - escapeStart < 6 && /^\\u[\da-f]{4}/i.test(escaped.slice(escapeStart, escapeStart + 6))) {
+		return `${escaped.slice(0, escapeStart)}…`;
+	}
+	return `${escaped.slice(0, max)}…`;
 }
 
 type EventTheme = { fg: (token: "muted" | "toolOutput" | "syntaxKeyword" | "syntaxVariable" | "syntaxString" | "syntaxPunctuation", text: string) => string };
@@ -126,7 +138,7 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 	const openState = (): StateStore => {
 		if (state) return state;
 		const store = new StateStore(statePath);
-		for (const name of store.evicted) log(`state: evicted cursor-only state ${name} of a closed session to free a slot`);
+		for (const name of store.evicted) log(`state: evicted state ${name} of a closed session to free a slot`);
 		state = store;
 		return store;
 	};
@@ -373,8 +385,8 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			eventId: Type.String({ description: "eventId from the mcp-event" }),
 			server: Type.Optional(Type.String({ description: "Server name, if needed" })),
 			path: Type.Optional(Type.String({ description: "JSON path, dotted or JSON Pointer" })),
-			offset: Type.Optional(Type.Number({ description: "Start offset" })),
-			limit: Type.Optional(Type.Number({ description: "Max characters, default 8192" })),
+			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Start offset from the previous page" })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Max characters of text, up to 8192 serialized bytes per page" })),
 		}),
 		async execute(_id, params) {
 			const store = openState();
@@ -416,7 +428,9 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		const d = message.details;
 		if (!d) return undefined;
 		const raw = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "");
-		const head = `${theme.fg("toolTitle", theme.bold(`⚡ MCP event ${d.server} · ${d.event}`))} ${theme.fg("muted", `${d.mode ?? ""} · 1 event`)}`;
+		const title = escapeTerminalControls(`⚡ MCP event ${d.server} · ${d.event}`);
+		const subtitle = escapeTerminalControls(`${d.mode ?? ""} · 1 event`);
+		const head = `${theme.fg("toolTitle", theme.bold(title))} ${theme.fg("muted", subtitle)}`;
 		return {
 			invalidate() {},
 			render(width: number) {
