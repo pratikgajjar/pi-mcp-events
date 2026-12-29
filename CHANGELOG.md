@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Receipt checks open the Pi transcript with write access before `fsync`, so Windows `FlushFileBuffers` no longer raises `EPERM` on a read-only handle. POSIX still fsyncs the transcript before pending pages are cleaned up.
+- Session lock files are closed before they are removed, so Windows can delete them. Unlinking an open SQLite lock file raised `EBUSY` and blocked cleanup.
 
 ## [0.3.0]
 

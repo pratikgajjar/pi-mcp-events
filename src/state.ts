@@ -49,8 +49,9 @@ function tryLock(path: string): OwnerLock | undefined {
 	}
 	return {
 		release(unlink) {
-			try { if (unlink) rmSync(path, { force: true }); }
-			finally { db.close(); if (unlink) rmSync(`${path}-journal`, { force: true }); }
+			// Windows cannot unlink a file SQLite still has open; close first, then remove.
+			db.close();
+			if (unlink) { rmSync(path, { force: true }); rmSync(`${path}-journal`, { force: true }); }
 		},
 	};
 }
@@ -233,8 +234,7 @@ export class StateStore {
 		} catch {
 			// keep state on unexpected errors; the lock is still released below
 		} finally {
-			owner.release(true);
-			unlock();
+			try { owner.release(true); } finally { unlock(); }
 		}
 	}
 	private change(fn: (next: Snapshot) => void, replaceUncommitted = false): void {

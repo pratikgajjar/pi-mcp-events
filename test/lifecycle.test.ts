@@ -51,10 +51,10 @@ async function fixture(t: TestContext, mode: "push" | "poll") {
 		for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 		await Promise.all(children.map((c) => c.exitCode !== null || c.signalCode !== null ? undefined : new Promise((r) => c.once("exit", r))));
 		server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r()));
-		rmSync(dir, { recursive: true, force: true });
+		try { rmSync(dir, { recursive: true, force: true }); } catch {}
 	});
 	const start = async (extra: object = {}) => {
-		const child = fork(new URL("./lifecycle-worker.ts", import.meta.url), [JSON.stringify({ dir, url, ...extra })], { env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+		const child = fork(new URL("./lifecycle-worker.ts", import.meta.url), [JSON.stringify({ dir, url, ...extra })], { env: { PATH: process.env.PATH ?? process.env.Path, HOME: dir, USERPROFILE: dir, PI_CODING_AGENT_DIR: dir, ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT } : {}) }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
 		children.push(child);
 		const messages: any[] = []; let stderr = "";
 		child.stderr?.on("data", (b) => { stderr += b; });
@@ -253,7 +253,10 @@ test("real Pi removes 0.1.1 leftover locks only when no live owner holds them", 
 	writeFileSync(join(f.root, "old-0.json.lock-journal"), "");
 	// An owner in another process, like a running 0.1.1 session.
 	const holder = spawn(process.execPath, ["-e", 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN EXCLUSIVE"); console.log("locked"); setInterval(() => {}, 1e6);', join(f.root, "live.json.lock")], { stdio: ["ignore", "pipe", "inherit"] });
-	t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL"); });
+	t.after(async () => {
+		if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+		if (holder.exitCode === null && holder.signalCode === null) await new Promise((r) => holder.once("exit", r));
+	});
 	let out = ""; holder.stdout!.on("data", (b) => { out += b; });
 	await waitFor(() => out.includes("locked"), 10000);
 	const a = await f.start();
