@@ -162,12 +162,58 @@ export function resolveRecord(rec: Record<string, string> | undefined): Record<s
 
 /** Stable JSON: object keys sorted, so equal arguments give equal keys. */
 export function stableStringify(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	if (value && typeof value === "object") {
-		const keys = Object.keys(value as object).sort();
-		return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify((value as any)[k])}`).join(",")}}`;
+	type Frame = { index: number; length: number } & (
+		| { value: unknown[]; keys?: undefined }
+		| { value: Record<string, unknown>; keys: string[] }
+	);
+	const stack: Frame[] = [];
+	const ancestors = new Set<object>();
+	const parts: string[] = [];
+
+	for (;;) {
+		if (value !== null && typeof value === "object") {
+			if (ancestors.has(value)) throw new TypeError("Converting circular structure to JSON");
+			ancestors.add(value);
+			if (Array.isArray(value)) {
+				parts.push("[");
+				stack.push({ value, index: 0, length: value.length });
+			} else {
+				const keys = Object.keys(value).sort();
+				parts.push("{");
+				stack.push({ value: value as Record<string, unknown>, keys, index: 0, length: keys.length });
+			}
+		} else {
+			const serialized = JSON.stringify(value ?? null);
+			const parent = stack[stack.length - 1];
+			if (!parent) return serialized;
+			// JSON.stringify can return undefined for functions and symbols.
+			parts.push(serialized ?? (parent.keys ? "undefined" : ""));
+		}
+
+		// Find the next child, closing finished containers along the way.
+		for (;;) {
+			const frame = stack[stack.length - 1];
+			if (!frame) return parts.join("");
+			if (frame.index === frame.length) {
+				parts.push(frame.keys ? "}" : "]");
+				ancestors.delete(frame.value);
+				stack.pop();
+				continue;
+			}
+
+			const index = frame.index++;
+			if (index > 0) parts.push(",");
+			if (frame.keys) {
+				const key = frame.keys[index];
+				parts.push(JSON.stringify(key), ":");
+				value = frame.value[key];
+			} else {
+				if (!(index in frame.value)) continue;
+				value = frame.value[index];
+			}
+			break;
+		}
 	}
-	return JSON.stringify(value ?? null);
 }
 
 export function subscriptionKey(s: { server: string; event: string; arguments?: Record<string, unknown> }): string {

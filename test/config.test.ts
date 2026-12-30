@@ -85,11 +85,43 @@ test("resolveValue expands env vars, escapes and commands like pi", () => {
 });
 
 test("subscription keys do not depend on argument order", () => {
-	assert.equal(stableStringify({ b: 1, a: { d: 2, c: 3 } }), '{"a":{"c":3,"d":2},"b":1}');
+	assert.equal(
+		stableStringify({ b: 1, a: [{ d: 2, c: 3 }, "line\nbreak", null, undefined, true, [], {}], 2: "two", 10: "ten" }),
+		'{"10":"ten","2":"two","a":[{"c":3,"d":2},"line\\nbreak",null,null,true,[],{}],"b":1}',
+	);
+	assert.equal(stableStringify(undefined), "null");
+	assert.equal(stableStringify({ a: undefined }), '{"a":null}');
 	assert.equal(
 		subscriptionKey({ server: "s", event: "e", arguments: { x: 1, y: 2 } }),
 		subscriptionKey({ server: "s", event: "e", arguments: { y: 2, x: 1 } }),
 	);
+});
+
+test("subscription keys serialize deeply nested arrays and objects", () => {
+	const depth = 100_000;
+	let array: unknown = null;
+	let object: unknown = null;
+	for (let i = 0; i < depth; i++) {
+		array = [array];
+		object = { next: object };
+	}
+
+	const arrayJson = "[".repeat(depth) + "null" + "]".repeat(depth);
+	const objectJson = '{"next":'.repeat(depth) + "null" + "}".repeat(depth);
+	assert.equal(
+		subscriptionKey({ server: "s", event: "e", arguments: { object, array } }),
+		`s e {"array":${arrayJson},"object":${objectJson}}`,
+	);
+});
+
+test("stableStringify rejects cycles and BigInts and allows shared references", () => {
+	const shared = { value: 1 };
+	assert.equal(stableStringify([shared, shared]), '[{"value":1},{"value":1}]');
+	assert.throws(() => stableStringify([1n]), TypeError);
+
+	const circular: unknown[] = [];
+	circular.push({ circular });
+	assert.throws(() => stableStringify(circular), TypeError);
 });
 
 test("loadSubscriptions validates entries", () => {
