@@ -176,9 +176,51 @@ test("identical stored payloads can share an event ID while different JSON stays
 	assert.deepEqual(state.readPayload("shared", { server: spec.server, path: "id" }), { scope: "path", value: "shared" });
 	state.accept("other-server", { ...spec, server: "other" }, [oversizedEvent("shared", 26 * 1024)], false);
 	assert.throws(() => state.readPayload("shared"), /pass server/);
+	assert.throws(() => state.readPayloadWithTotal("shared", { limit: 20 }), /pass server/);
 	assert.deepEqual(state.readPayload("shared", { server: "other", path: "id" }), { scope: "path", value: "shared" });
 	state.accept("new-endpoint", spec, [oversizedEvent("shared", 27 * 1024)], false);
-	assert.throws(() => state.readPayload("shared", { server: spec.server }), /different stored payloads on server fixture/);
+	assert.throws(() => state.readPayloadWithTotal("shared", { server: spec.server, limit: 20 }), /different stored payloads on server fixture/);
+});
+
+test("new deeply nested intents are rejected before they can block later writes", (t) => {
+	const { state } = setup(t);
+	const depth = 3600;
+	const args = JSON.parse('{"next":'.repeat(depth) + '"private value"' + "}".repeat(depth));
+	assert.throws(() => state.setIntent("deep", { ...spec, arguments: args }, true), { message: "invalid subscription arguments" });
+	state.setIntent("normal", spec, true);
+	state.accept("normal", spec, [event("next")], false, "new-cursor");
+	assert.deepEqual(state.intents.map((intent) => intent.key), ["normal"]);
+	assert.equal(state.cursor("normal"), "new-cursor");
+});
+
+test("previously saved deeply nested intents do not block later writes", (t) => {
+	const { state, path } = setup(t);
+	state.close();
+	// Each pair adds two levels, keeping this beyond native stringify's recursive stack on Linux too.
+	const depth = 10_000;
+	const args = '{"next":['.repeat(depth) + '{"z":0,"a":"leaf\\nvalue"}' + "]}".repeat(depth);
+	writeFileSync(path, `{"version":2,"subscriptions":{"deep":{"seen":[],"cursor":null,"active":true,"spec":{"server":"fixture","event":"changed","arguments":${args}}}},"pending":[]}`);
+	const reopened = new StateStore(path);
+	try {
+		const [saved] = reopened.intents;
+		reopened.setIntent(saved.key, saved.spec, true);
+		reopened.setIntent("normal", spec, true);
+		reopened.accept("normal", spec, [event("next")], false, "new-cursor");
+		assert.equal(reopened.cursor("normal"), "new-cursor");
+		assert.ok(readFileSync(path, "utf8").includes(args));
+	} finally { reopened.close(); }
+
+	const reloaded = new StateStore(path);
+	try {
+		const [saved] = reloaded.intents;
+		assert.equal(saved.key, "deep");
+		assert.equal(reloaded.cursor("normal"), "new-cursor");
+		assert.equal(reloaded.pending.length, 1);
+		reloaded.setIntent(saved.key, saved.spec, false);
+		reloaded.acknowledge(new Set(reloaded.pending.map((receipt) => receipt.id)));
+		assert.deepEqual(reloaded.intents.map((intent) => intent.key), ["normal"]);
+		assert.equal(reloaded.pending.length, 0);
+	} finally { reloaded.close(); }
 });
 
 test("legacy snapshots protect pending payloads and resume acknowledged payload retention", (t) => {
@@ -409,7 +451,7 @@ test("payload-only state survives close and reopen and is evictable when slots f
 });
 
 test("summarize shows top-level fields on one line", async () => {
-	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine } = await import("../src/index.ts");
+	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine, getCallLabel, getResultSummary } = await import("../src/index.ts");
 	const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
 	const paint = { fg: (_token: string, text: string) => `\x1b[31m${text}\x1b[0m` };
 	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build\\u000afailed · n: 2");
@@ -427,6 +469,10 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.equal(stripTerminalSequences(colorExpandedLine("</mcp-event>", paint)), "</mcp-event>");
 	assert.equal(stripTerminalSequences(colorExpandedLine("… mcp_events_get for more", paint)), "… mcp_events_get for more");
 	assert.notEqual(colorExpandedLine(open, paint), open);
+	assert.equal(getCallLabel({ eventId: "run-418", path: "failures" }), "run-418 · failures");
+	assert.equal(getResultSummary({ value: ["😀", "界"] }), "↳ 2 items · 14 B");
+	assert.equal(getResultSummary({ text: "😀", more: true }, 7), "↳ 4 B of 7 B · more");
+	assert.equal(getResultSummary({ text: "x".repeat(8192), more: true }, 32773), "↳ 8.0 KB of 32 KB · more");
 });
 
 test("message renderer escapes terminal controls before coloring collapsed and expanded events", async () => {

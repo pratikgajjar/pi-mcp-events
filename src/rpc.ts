@@ -3,6 +3,7 @@
 // notification to listeners, which the MCP SDK client does not do cleanly.
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { stringifyJson } from "./json.ts";
 
 export interface RpcMessage {
 	jsonrpc: "2.0";
@@ -101,7 +102,7 @@ export class StdioTransport implements Transport {
 		const stdin = this.child?.stdin;
 		if (!stdin || stdin.destroyed) throw new Error("server stdin is closed");
 		await new Promise<void>((resolve, reject) =>
-			stdin.write(`${JSON.stringify(msg)}\n`, (err) => (err ? reject(err) : resolve())),
+			stdin.write(`${stringifyJson(msg)}\n`, (err) => (err ? reject(err) : resolve())),
 		);
 	}
 
@@ -211,7 +212,7 @@ export class HttpTransport implements Transport {
 		signal?.addEventListener("abort", onAbort, { once: true });
 		this.aborts.add(abort);
 		try {
-			const body = JSON.stringify(msg);
+			const body = stringifyJson(msg);
 			const post = (token?: string) => {
 				if (token) headers.authorization = `Bearer ${token}`;
 				return fetch(this.url, { method: "POST", headers, body, signal: abort.signal });

@@ -85,11 +85,43 @@ test("resolveValue expands env vars, escapes and commands like pi", () => {
 });
 
 test("subscription keys do not depend on argument order", () => {
-	assert.equal(stableStringify({ b: 1, a: { d: 2, c: 3 } }), '{"a":{"c":3,"d":2},"b":1}');
+	assert.equal(
+		stableStringify({ b: 1, a: [{ d: 2, c: 3 }, "line\nbreak", null, undefined, true, [], {}], 2: "two", 10: "ten" }),
+		'{"10":"ten","2":"two","a":[{"c":3,"d":2},"line\\nbreak",null,null,true,[],{}],"b":1}',
+	);
+	assert.equal(stableStringify(undefined), "null");
+	assert.equal(stableStringify({ a: undefined }), '{"a":null}');
 	assert.equal(
 		subscriptionKey({ server: "s", event: "e", arguments: { x: 1, y: 2 } }),
 		subscriptionKey({ server: "s", event: "e", arguments: { y: 2, x: 1 } }),
 	);
+});
+
+test("subscription keys serialize deeply nested arrays and objects", () => {
+	const depth = 100_000;
+	let array: unknown = null;
+	let object: unknown = null;
+	for (let i = 0; i < depth; i++) {
+		array = [array];
+		object = { next: object };
+	}
+
+	const arrayJson = "[".repeat(depth) + "null" + "]".repeat(depth);
+	const objectJson = '{"next":'.repeat(depth) + "null" + "}".repeat(depth);
+	assert.equal(
+		subscriptionKey({ server: "s", event: "e", arguments: { object, array } }),
+		`s e {"array":${arrayJson},"object":${objectJson}}`,
+	);
+});
+
+test("stableStringify rejects cycles and BigInts and allows shared references", () => {
+	const shared = { value: 1 };
+	assert.equal(stableStringify([shared, shared]), '[{"value":1},{"value":1}]');
+	assert.throws(() => stableStringify([1n]), TypeError);
+
+	const circular: unknown[] = [];
+	circular.push({ circular });
+	assert.throws(() => stableStringify(circular), TypeError);
 });
 
 test("loadSubscriptions validates entries", () => {
@@ -117,12 +149,13 @@ test("loadSubscriptions validates entries", () => {
 
 test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and keeps the fallback", () => {
 	const { agentDir } = setup();
+	const secretLikeValue = "sk-test-malformed-arguments-7d9f62";
 	writeFileSync(
 		join(agentDir, "mcp-events.json"),
 		JSON.stringify({
 			subscriptions: [
 				{ server: "inbox", event: "message.received", arguments: { include_text: true }, delivery: "poll", maxAgeMs: 5000 },
-				{ server: "inbox", event: "bad.delivery", delivery: "sse", arguments: ["nope"], maxAgeMs: "5000" },
+				{ server: "inbox", event: "bad.delivery", delivery: "sse", arguments: [secretLikeValue], maxAgeMs: "5000" },
 				{ server: "docs", event: "changed" },
 			],
 		}),
@@ -152,9 +185,24 @@ test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and k
 		maxAgeMs: undefined,
 	});
 	assert.equal(warnings.length, 3);
-	assert.match(warnings[0], /inbox\/bad\.delivery: invalid arguments \["nope"\]; using \{\}/);
+	assert.match(warnings[0], /inbox\/bad\.delivery: invalid arguments; using \{\}/);
+	assert.ok(!warnings.some((warning) => warning.includes(secretLikeValue)));
 	assert.match(warnings[1], /inbox\/bad\.delivery: invalid delivery "sse"; expected "push" or "poll"; using default/);
 	assert.match(warnings[2], /inbox\/bad\.delivery: invalid maxAgeMs "5000"; expected a number; ignoring/);
+});
+
+test("loadSubscriptions warns without logging deeply nested arguments", () => {
+	const { agentDir } = setup();
+	const depth = 3600;
+	const secret = "deep-argument-value";
+	const args = '{"next":['.repeat(depth) + JSON.stringify(secret) + "]}".repeat(depth);
+	writeFileSync(join(agentDir, "mcp-events.json"), `{"subscriptions":[{"server":"inbox","event":"changed","arguments":${args}}]}`);
+	const { subscriptions, warnings, errors } = loadSubscriptions(agentDir);
+	assert.deepEqual(errors, []);
+	assert.deepEqual(Object.keys(subscriptions[0].arguments), []);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /inbox\/changed: invalid arguments; using \{\}/);
+	assert.ok(!warnings[0].includes(secret));
 });
 
 test("ServerPool.resolveName accepts pi's mcp__ form and - or _", async () => {

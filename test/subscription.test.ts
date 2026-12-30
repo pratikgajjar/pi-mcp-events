@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import type { ServerEntry } from "../src/config.ts";
 import type { RpcMessage } from "../src/rpc.ts";
 import { StateStore } from "../src/state.ts";
@@ -51,43 +52,41 @@ function harness(handler: Handler, delivery: string[]) {
 
 const ev = (id: string) => ({ eventId: id, name: "ev", timestamp: "2026-01-01T00:00:00Z", data: { id } });
 
-test("poll: honors cursor and hasMore, dedupes by eventId, applies the nextPollMs floor", async (tc) => {
-	// The hasMore gap includes an fsynced outbox write; a 20 ms floor is too tight under parallel test I/O.
-	const floor = timing.pollFloorMs;
-	timing.pollFloorMs = 250;
-	tc.after(() => { timing.pollFloorMs = floor; });
+test("poll: honors cursor and hasMore, dedupes by eventId, applies the nextPollMs floor", async () => {
+	const responses = [
+		{ events: [], cursor: "c1", hasMore: false, nextPollMs: 0 },
+		{ events: [ev("e1"), ev("e2")], cursor: "c2", hasMore: true, nextPollMs: 0 },
+		{ events: [ev("e2"), ev("e3")], cursor: "c3", truncated: true, hasMore: false, nextPollMs: 0 },
+	];
 	const polls: RpcMessage[] = [];
-	const times: number[] = [];
 	const h = harness((m, t) => {
 		if (m.method !== "events/poll") return;
+		const result = responses[polls.length];
 		polls.push(m);
-		times.push(Date.now());
-		const n = polls.length;
-		const result =
-			n === 1
-				? { events: [], cursor: "c1", hasMore: false, nextPollMs: 0 }
-				: n === 2
-					? { events: [ev("e1"), ev("e2")], cursor: "c2", hasMore: true, nextPollMs: 0 }
-					: n === 3
-						? { events: [ev("e2"), ev("e3")], cursor: "c3", truncated: true, hasMore: false, nextPollMs: 0 }
-						: { events: [], cursor: "c3", hasMore: false, nextPollMs: 0 };
-		t.emit({ id: m.id, result });
+		t.emit({ id: m.id, result: result ?? {} });
+		if (!result) h.sub.stop();
 	}, ["poll"]);
+	// Cursor commits can take arbitrarily long. Observe the requested delay at the sleep boundary.
+	const delays: number[] = [];
+	const sleep = h.sub["sleep"].bind(h.sub);
+	h.sub["sleep"] = (ms) => {
+		if (h.sub.status !== "active") return sleep(ms);
+		delays.push(ms);
+		return setImmediate();
+	};
 	h.sub.start();
 	try {
 		await h.sub.ready;
 		assert.equal(h.sub.mode, "poll");
-		await waitFor(() => polls.length >= 5);
+		await waitFor(() => polls.length > responses.length);
 	} finally {
 		h.sub.stop();
 	}
-	assert.deepEqual(polls.map((p) => p.params.cursor).slice(0, 4), [null, "c1", "c2", "c3"]);
+	assert.deepEqual(polls.map((p) => p.params.cursor), [null, "c1", "c2", "c3"]);
 	assert.deepEqual(polls[0].params.arguments, { a: 1 });
 	assert.deepEqual(h.delivered.map((e) => e.eventId), ["e1", "e2", "e3"]);
 	assert.deepEqual(h.gaps, [false, true]);
-	// hasMore polls again at once; otherwise wait at least the floor even when nextPollMs is 0.
-	assert.ok(times[2] - times[1] < timing.pollFloorMs, "hasMore should not wait");
-	assert.ok(times[1] - times[0] >= timing.pollFloorMs - 2, "floor should apply");
+	assert.deepEqual(delays, [timing.pollFloorMs, 0, timing.pollFloorMs]);
 	assert.equal(h.state.cursor(h.sub.key), "c3");
 });
 

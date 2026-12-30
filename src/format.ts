@@ -82,6 +82,10 @@ export interface PayloadPage {
 }
 
 export function readPayload(json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
+	return readPayloadWithTotal(json, path, offset, limit).page;
+}
+
+export function readPayloadWithTotal(json: string, path?: string, offset = 0, limit = getChars): { page: PayloadPage; total?: number } {
 	if (!Number.isInteger(offset) || offset < 0) throw new Error("offset must be an integer >= 0");
 	if (!Number.isInteger(limit) || limit < 1) throw new Error("limit must be an integer >= 1");
 
@@ -100,7 +104,7 @@ export function readPayload(json: string, path?: string, offset = 0, limit = get
 	const scope = path ? { scope: "path" as const } : {};
 	const whole = { ...scope, value };
 	if (offset === 0 && Buffer.byteLength(JSON.stringify(value)) <= limit
-		&& Buffer.byteLength(JSON.stringify(whole)) <= getChars) return whole;
+		&& Buffer.byteLength(JSON.stringify(whole)) <= getChars) return { page: whole };
 
 	const text = typeof value === "string" && path ? value : safeJson(value);
 	// Leave room for the JSON wrapper and continuation. Offsets are UTF-16 indexes into text.
@@ -113,9 +117,12 @@ export function readPayload(json: string, path?: string, offset = 0, limit = get
 		if (encodedRemaining < 0) break;
 		next += char.length;
 	}
-	return {
-		...scope,
-		text: text.slice(offset, next),
-		...(next < text.length ? { more: true as const, offset: next } : offset > 0 ? { offset } : {}),
-	};
+	const page: PayloadPage = { ...scope, text: text.slice(offset, next) };
+	if (next < text.length) {
+		page.more = true;
+		page.offset = next;
+		return { page, total: Buffer.byteLength(text) };
+	}
+	if (offset > 0) page.offset = offset;
+	return { page };
 }

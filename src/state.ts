@@ -3,8 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { stableStringify, type SubscriptionSpec } from "./config.ts";
-import { formatDelivery, formatPages, readPayload } from "./format.ts";
+import { stableStringify, type SubscriptionSpec, validSubscriptionArguments } from "./config.ts";
+import { formatDelivery, formatPages, readPayloadWithTotal } from "./format.ts";
+import { stringifyJson } from "./json.ts";
 import type { EventOccurrence } from "./subscription.ts";
 
 export const limits = { pageChars: 64 * 1024, inlineChars: 24 * 1024, previewChars: 512, getChars: 8 * 1024, fileBytes: 16 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, files: 1024, freeAfterSweep: 64, quotaWaitMs: 10_000, pending: 4096, subscriptions: 128, seen: 200, acknowledgedPayloads: 200 };
@@ -184,6 +185,9 @@ export class StateStore {
 		return Object.values(this.committed.payloads ?? {}).filter((p) => p.eventId === eventId);
 	}
 	readPayload(eventId: string, opts: { server?: string; path?: string; offset?: number; limit?: number } = {}) {
+		return this.readPayloadWithTotal(eventId, opts).page;
+	}
+	readPayloadWithTotal(eventId: string, opts: { server?: string; path?: string; offset?: number; limit?: number } = {}) {
 		const found = this.payloads(eventId).filter((p) => !opts.server || p.server === opts.server);
 		if (!found.length) throw new Error(`no stored payload for eventId ${eventId}`);
 		const { json, server } = found[0];
@@ -193,13 +197,17 @@ export class StateStore {
 			}
 			throw new Error(`eventId ${eventId} matches different stored payloads on server ${server}`);
 		}
-		return readPayload(json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
+		return readPayloadWithTotal(json, opts.path, opts.offset ?? 0, opts.limit ?? limits.getChars);
 	}
 	/** Active intents. Entries from 0.1.1 have no source and count as runtime intents. */
 	get intents(): { key: string; spec: SubscriptionSpec; source: IntentSource }[] {
 		return Object.entries(this.committed.subscriptions).filter(([, e]) => e.active && e.spec).map(([key, e]) => ({ key, spec: e.spec!, source: e.source ?? "runtime" }));
 	}
 	setIntent(key: string, spec: SubscriptionSpec, active: boolean, source?: IntentSource): void {
+		// A saved spec can be resumed or stopped even if it predates the depth limit.
+		if (spec !== this.committed.subscriptions[key]?.spec && !validSubscriptionArguments(spec.arguments)) {
+			throw new Error("invalid subscription arguments");
+		}
 		this.change((next) => {
 			const e = this.entry(next, key);
 			// A config subscription never downgrades an active runtime intent.
@@ -252,10 +260,10 @@ export class StateStore {
 	flush(): void {
 		if (!this.staged) return;
 		this.prunePayloads(this.staged);
-		let data = `${JSON.stringify(this.staged)}\n`;
+		let data = `${stringifyJson(this.staged)}\n`;
 		let bytes = Buffer.byteLength(data);
 		if (bytes > limits.fileBytes && this.prunePayloads(this.staged, bytes - limits.fileBytes)) {
-			data = `${JSON.stringify(this.staged)}\n`;
+			data = `${stringifyJson(this.staged)}\n`;
 			bytes = Buffer.byteLength(data);
 		}
 		if (bytes > limits.fileBytes || this.staged.pending.length > limits.pending || Object.keys(this.staged.subscriptions).length > limits.subscriptions) throw new Error("mcp-events session quota full; pending events retained; pause source or consume pending pages");
@@ -297,7 +305,12 @@ export class StateStore {
 	private change(fn: (next: Snapshot) => void, replaceUncommitted = false): void {
 		// Cleanup/stop may replace a failed, unaccepted transaction to relieve backpressure.
 		if (!replaceUncommitted) this.flush();
-		const next = structuredClone(this.committed);
+		const { subscriptions, ...snapshot } = this.committed;
+		// Specs are replaced as a unit. Sharing them also keeps deeply nested saved specs out of structuredClone.
+		const next: Snapshot = {
+			...structuredClone(snapshot),
+			subscriptions: Object.fromEntries(Object.entries(subscriptions).map(([key, entry]) => [key, { ...entry, seen: [...entry.seen] }])),
+		};
 		fn(next);
 		this.staged = next;
 		this.flush();

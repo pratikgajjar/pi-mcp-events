@@ -10,6 +10,7 @@ import { loadServers, loadSubscriptions, skipReason, skippedServers, type Subscr
 import { cleanStaleLocks, identity, type IntentSource, StateStore } from "./state.ts";
 import { persistedReceipts } from "./receipt.ts";
 import { formatSize } from "./format.ts";
+import { stringifyJson } from "./json.ts";
 import { type EventOccurrence, ServerPool, Subscription } from "./subscription.ts";
 
 const MESSAGE_TYPE = "mcp-event";
@@ -23,6 +24,13 @@ const VERSION = (() => {
 
 function escapeTerminalControls(text: string): string {
 	return text.replace(/[\x00-\x1f\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function singleLine(text: string) {
+	return {
+		invalidate() {},
+		render(width: number) { return [truncateToWidth(text, Math.max(1, width))]; },
+	};
 }
 
 /** One line for the TUI: top-level fields as `key: value`, else JSON. */
@@ -76,6 +84,42 @@ export function colorExpandedLine(line: string, theme: EventTheme): string {
 	try { return highlightCode(line, "json")[0] ?? theme.fg("toolOutput", line); }
 	catch { return theme.fg("toolOutput", line); }
 }
+
+export function getCallLabel(args: { eventId?: string; path?: string; offset?: number }): string {
+	return [args.eventId, args.path, args.offset ? `offset ${args.offset}` : ""].filter(Boolean).join(" · ");
+}
+
+export function getResultSummary(page: { value?: unknown; text?: string; more?: boolean }, total?: number): string {
+	if (page.more) {
+		const shown = Buffer.byteLength(page.text ?? "");
+		return total !== undefined ? `↳ ${formatSize(shown)} of ${formatSize(total)} · more` : `↳ ${formatSize(shown)} · more`;
+	}
+	const raw = page.value !== undefined ? JSON.stringify(page.value) : (page.text ?? "");
+	const size = formatSize(Buffer.byteLength(raw));
+	return Array.isArray(page.value) ? `↳ ${page.value.length} items · ${size}` : `↳ ${size}`;
+}
+
+function canPrettyPrintPayload(raw: string): boolean {
+	const maxBytes = 24 * 1024;
+	const maxDepth = 32;
+	let bytes = Buffer.byteLength(raw);
+	if (bytes > maxBytes) return false;
+	let depth = 0;
+	// Skip quoted strings. Bound the extra whitespace added by two-space indentation.
+	for (const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"|[\[\]{},:]/g)) {
+		switch (token) {
+			case "[": case "{": depth++; bytes += 1 + 2 * depth; break;
+			case "]": case "}": depth--; bytes += 1 + 2 * depth; break;
+			case ",": bytes += 1 + 2 * depth; break;
+			case ":": bytes++; break;
+		}
+		if (depth > maxDepth || bytes > maxBytes) return false;
+	}
+	return true;
+}
+
+type SubscribeDetails = { outcome: "subscribed" | "starting" | "stopped"; mode?: Subscription["mode"] };
+
 
 function colorXmlTag(line: string, theme: EventTheme): string {
 	const close = /^<\/mcp-event>$/.exec(line);
@@ -283,8 +327,8 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		}
 	});
 
-	const text = (value: unknown) => ({
-		content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
+	const text = (value: string | object) => ({
+		content: [{ type: "text" as const, text: typeof value === "string" ? value : stringifyJson(value, 2) }],
 		details: {},
 	});
 
@@ -357,22 +401,36 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Arguments per the event's inputSchema" })),
 			delivery: Type.Optional(Type.Union([Type.Literal("push"), Type.Literal("poll")], { description: "Force a delivery mode" })),
 		}),
+		renderCall(args, theme) {
+			const bits = escapeTerminalControls([args.server, args.event].filter(Boolean).join(" · "));
+			return singleLine(`${theme.fg("toolTitle", theme.bold("mcp_events_subscribe"))}${bits ? ` ${theme.fg("dim", bits)}` : ""}`);
+		},
+		renderResult(result, _options, theme) {
+			const line = result.content.find((part) => part.type === "text")?.text ?? "";
+			const details = result.details as SubscribeDetails | undefined;
+			const mode = details?.mode;
+			const summary = details?.outcome === "subscribed" && (mode === "push" || mode === "poll")
+				? `↳ Subscribed (${mode})` : `↳ ${escapeTerminalControls(line.split(/\r?\n/, 1)[0])}`;
+			return singleLine(theme.fg("toolOutput", summary));
+		},
 		async execute(_id, params) {
 			const p = requirePool();
 			const spec = { server: p.resolveName(params.server) ?? params.server, event: params.event, arguments: params.arguments ?? {}, delivery: params.delivery };
 			const sub = subscribe(spec, "runtime");
 			const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 20_000).unref());
 			const outcome = await Promise.race([sub.ready.then(() => "ready" as const), timeout]).catch((err: Error) => err);
-			if (sub.status === "stopped") return text(`Subscription ${sub.label} stopped during startup.`);
+			if (sub.status === "stopped") return {
+				...text(`Subscription ${sub.label} stopped during startup.`),
+				details: { outcome: "stopped", mode: sub.mode } satisfies SubscribeDetails,
+			};
 			if (outcome instanceof Error) {
 				if (sub.status === "failed") subs.delete(sub.key);
 				throw new Error(`subscription ${sub.label} ${sub.status}: ${outcome.message}`);
 			}
-			return text(
-				outcome === "ready"
-					? `Subscribed to ${sub.label} (${sub.mode}). Events will arrive as messages for the rest of this session.`
-					: `Subscription ${sub.label} is still starting (${sub.status}${sub.lastError ? `: ${sub.lastError}` : ""}).`,
-			);
+			const message = outcome === "ready"
+				? `Subscribed to ${sub.label} (${sub.mode}). Events will arrive as messages for the rest of this session.`
+				: `Subscription ${sub.label} is still starting (${sub.status}${sub.lastError ? `: ${sub.lastError}` : ""}).`;
+			return { ...text(message), details: { outcome: outcome === "ready" ? "subscribed" : "starting", mode: sub.mode } satisfies SubscribeDetails };
 		},
 	});
 
@@ -388,10 +446,33 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Start offset from the previous page" })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Max characters of text, up to 8192 serialized bytes per page" })),
 		}),
+		renderCall(args, theme) {
+			const bits = escapeTerminalControls(getCallLabel(args));
+			return singleLine(`${theme.fg("toolTitle", theme.bold("mcp_events_get"))}${bits ? ` ${theme.fg("dim", bits)}` : ""}`);
+		},
+		renderResult(result, { expanded }, theme) {
+			const raw = result.content.find((part) => part.type === "text")?.text ?? "";
+			let page: { value?: unknown; text?: string; more?: boolean } | undefined;
+			try { page = JSON.parse(raw); } catch { /* plain tool text */ }
+			if (!page || typeof page !== "object" || (!Object.hasOwn(page, "value") && typeof page.text !== "string")) {
+				return singleLine(theme.fg("toolOutput", escapeTerminalControls(raw)));
+			}
+			const details = result.details as { total?: number } | undefined;
+			const total = typeof details?.total === "number" ? details.total : undefined;
+			if (!expanded) return singleLine(theme.fg("toolOutput", getResultSummary(page, total)));
+			let pretty = raw;
+			if (canPrettyPrintPayload(raw)) pretty = JSON.stringify(page, null, 2);
+			pretty = pretty.split("\n").map(escapeTerminalControls).join("\n");
+			let lines: string[];
+			try { lines = highlightCode(pretty, "json"); }
+			catch { lines = pretty.split("\n"); }
+			return new Text(lines.join("\n"), 0, 0);
+		},
 		async execute(_id, params) {
 			const store = openState();
 			const server = params.server ? (requirePool().resolveName(params.server) ?? params.server) : undefined;
-			return { content: [{ type: "text" as const, text: JSON.stringify(store.readPayload(params.eventId, { server, path: params.path, offset: params.offset, limit: params.limit })) }], details: {} };
+			const { page, total } = store.readPayloadWithTotal(params.eventId, { server, path: params.path, offset: params.offset, limit: params.limit });
+			return { content: [{ type: "text" as const, text: JSON.stringify(page) }], details: { total } };
 		},
 	});
 

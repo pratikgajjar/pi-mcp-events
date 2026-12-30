@@ -4,6 +4,9 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { stableStringify } from "./json.ts";
+
+export { stableStringify };
 
 export interface ServerConfig {
 	command?: string;
@@ -160,18 +163,23 @@ export function resolveRecord(rec: Record<string, string> | undefined): Record<s
 	return out;
 }
 
-/** Stable JSON: object keys sorted, so equal arguments give equal keys. */
-export function stableStringify(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	if (value && typeof value === "object") {
-		const keys = Object.keys(value as object).sort();
-		return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify((value as any)[k])}`).join(",")}}`;
-	}
-	return JSON.stringify(value ?? null);
-}
-
 export function subscriptionKey(s: { server: string; event: string; arguments?: Record<string, unknown> }): string {
 	return `${s.server} ${s.event} ${stableStringify(s.arguments ?? {})}`;
+}
+
+const maxArgumentDepth = 512;
+
+export function validSubscriptionArguments(value: unknown): value is Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const pending = [{ value, depth: 1 }];
+	while (pending.length) {
+		const { value, depth } = pending.pop()!;
+		if (depth > maxArgumentDepth) return false;
+		for (const child of Object.values(value)) {
+			if (child && typeof child === "object") pending.push({ value: child, depth: depth + 1 });
+		}
+	}
+	return true;
 }
 
 function describeValue(value: unknown): string {
@@ -205,8 +213,8 @@ export function loadSubscriptions(agentDir: string): { subscriptions: Subscripti
 		}
 		let args: Record<string, unknown> = {};
 		if (s.arguments !== undefined) {
-			if (s.arguments && typeof s.arguments === "object" && !Array.isArray(s.arguments)) args = s.arguments;
-			else warnings.push(invalidFieldWarning(path, i, s.server, s.event, "arguments", s.arguments, "using {}"));
+			if (validSubscriptionArguments(s.arguments)) args = s.arguments;
+			else warnings.push(`${path}: subscriptions[${i}] ${s.server}/${s.event}: invalid arguments; using {}`);
 		}
 		let delivery: "push" | "poll" | undefined;
 		if (s.delivery !== undefined) {
