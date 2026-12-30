@@ -196,8 +196,9 @@ test("new deeply nested intents are rejected before they can block later writes"
 test("previously saved deeply nested intents do not block later writes", (t) => {
 	const { state, path } = setup(t);
 	state.close();
-	const depth = 3600;
-	const args = '{"next":'.repeat(depth) + "0" + "}".repeat(depth);
+	// Each pair adds two levels, keeping this beyond native stringify's recursive stack on Linux too.
+	const depth = 10_000;
+	const args = '{"next":['.repeat(depth) + '{"z":0,"a":"leaf\\nvalue"}' + "]}".repeat(depth);
 	writeFileSync(path, `{"version":2,"subscriptions":{"deep":{"seen":[],"cursor":null,"active":true,"spec":{"server":"fixture","event":"changed","arguments":${args}}}},"pending":[]}`);
 	const reopened = new StateStore(path);
 	try {
@@ -208,6 +209,18 @@ test("previously saved deeply nested intents do not block later writes", (t) => 
 		assert.equal(reopened.cursor("normal"), "new-cursor");
 		assert.ok(readFileSync(path, "utf8").includes(args));
 	} finally { reopened.close(); }
+
+	const reloaded = new StateStore(path);
+	try {
+		const [saved] = reloaded.intents;
+		assert.equal(saved.key, "deep");
+		assert.equal(reloaded.cursor("normal"), "new-cursor");
+		assert.equal(reloaded.pending.length, 1);
+		reloaded.setIntent(saved.key, saved.spec, false);
+		reloaded.acknowledge(new Set(reloaded.pending.map((receipt) => receipt.id)));
+		assert.deepEqual(reloaded.intents.map((intent) => intent.key), ["normal"]);
+		assert.equal(reloaded.pending.length, 0);
+	} finally { reloaded.close(); }
 });
 
 test("legacy snapshots protect pending payloads and resume acknowledged payload retention", (t) => {

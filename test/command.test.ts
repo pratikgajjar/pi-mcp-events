@@ -5,9 +5,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { ExtensionAPI, ExtensionContext, Theme, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import { type Component, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { loadServers, subscriptionKey } from "../src/config.ts";
 import extension from "../src/index.ts";
+import { EVENTS_EXTENSION } from "../src/rpc.ts";
 import { identity, StateStore } from "../src/state.ts";
-import { Subscription } from "../src/subscription.ts";
+import { ServerPool, Subscription } from "../src/subscription.ts";
+import { waitFor } from "./memory-transport.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 
@@ -50,7 +53,7 @@ const expanded = { expanded: true, isPartial: false };
 const visible = (component: Component, width = 200) => component.render(width).map((line) => stripTerminalSequences(line).trimEnd());
 const textResult = (text: string): ToolResult => ({ content: [{ type: "text", text }] });
 
-async function startSession() {
+async function startSession(cwd = mkdtempSync(join(tmpdir(), "pme-cwd-"))) {
 	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
 	const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
 	const tools = new Map<string, Tool>();
@@ -75,7 +78,7 @@ async function startSession() {
 	extension(pi);
 	const ctx = {
 		hasUI: true,
-		cwd: mkdtempSync(join(tmpdir(), "pme-cwd-")),
+		cwd,
 		isProjectTrusted: () => false,
 		ui: {
 			notify(text: string, level?: string) {
@@ -132,6 +135,55 @@ test("invalid subscription fields warn in mcp-events.log and the session UI", { 
 	} finally {
 		await session.shutdown();
 	}
+});
+
+test("a deeply nested saved subscription can poll, appear in listings, and stop", async (t) => {
+	const agentDir = setup();
+	t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+	const cwd = join(agentDir, "project");
+	mkdirSync(cwd);
+	writeFileSync(join(agentDir, "mcp.json"), '{"mcpServers":{"inbox":{"url":"https://fixture.invalid/mcp"}}}');
+	const { servers } = loadServers({ agentDir, cwd, trusted: false });
+	const pool = new ServerPool(servers, { cwd, version: "test", log() {} });
+	const depth = 20_000;
+	const args = '{"filter":' + "[".repeat(depth) + '"leaf"' + "]".repeat(depth) + "}";
+	const spec = { server: "inbox", event: "changed", arguments: JSON.parse(args) };
+	const key = identity({ cwd, server: pool.connectionConfig("inbox"), spec: subscriptionKey(spec) });
+	const dir = join(agentDir, "mcp-events");
+	mkdirSync(dir);
+	const path = join(dir, `${identity({ session: "session-1", file: null })}.json`);
+	writeFileSync(path, `{"version":2,"subscriptions":{"${key}":{"cursor":"before","seen":[],"active":true,"spec":{"server":"inbox","event":"changed","arguments":${args}}}},"pending":[]}`);
+
+	let pollBody: string | undefined;
+	t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+		const body = init.body as string;
+		const request = JSON.parse(body);
+		let result: object;
+		switch (request.method) {
+			case "initialize": result = { capabilities: { extensions: { [EVENTS_EXTENSION]: {} } } }; break;
+			case "notifications/initialized": return new Response(null, { status: 202 });
+			case "events/list": result = { events: [{ name: "changed" }] }; break;
+			case "events/poll":
+				pollBody = body;
+				result = { events: [{ eventId: "next", name: "changed" }], cursor: "after" };
+				break;
+			default: throw new Error(`unexpected method ${request.method}`);
+		}
+		return Response.json({ jsonrpc: "2.0", id: request.id, result });
+	});
+
+	const session = await startSession(cwd);
+	try {
+		await waitFor(() => JSON.parse(readFileSync(path, "utf8")).subscriptions[key].cursor === "after");
+		assert.ok(pollBody?.includes(`"arguments":${args},"cursor":"before"`));
+		const list = await session.tools.get("mcp_events_list")!.execute("list", { server: "inbox" });
+		const [listed] = JSON.parse(list.content[0].text).subscriptions;
+		assert.equal(listed.status, "active");
+		assert.equal(listed.accepted, 1);
+		assert.equal(subscriptionKey(listed), subscriptionKey(spec));
+		const stopped = await session.tools.get("mcp_events_unsubscribe")!.execute("stop", spec);
+		assert.equal(stopped.content[0].text, "Unsubscribed from inbox/changed.");
+	} finally { await session.shutdown(); }
 });
 
 test("mcp_events_get paginates identical stored events with UTF-8 totals and UTF-16 offsets", async (t) => {

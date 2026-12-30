@@ -10,6 +10,7 @@ import { loadServers, loadSubscriptions, skipReason, skippedServers, type Subscr
 import { cleanStaleLocks, identity, type IntentSource, StateStore } from "./state.ts";
 import { persistedReceipts } from "./receipt.ts";
 import { formatSize } from "./format.ts";
+import { stringifyJson } from "./json.ts";
 import { type EventOccurrence, ServerPool, Subscription } from "./subscription.ts";
 
 const MESSAGE_TYPE = "mcp-event";
@@ -326,8 +327,8 @@ export default function piMcpEvents(pi: ExtensionAPI) {
 		}
 	});
 
-	const text = (value: unknown) => ({
-		content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
+	const text = (value: string | object) => ({
+		content: [{ type: "text" as const, text: typeof value === "string" ? value : stringifyJson(value, 2) }],
 		details: {},
 	});
 

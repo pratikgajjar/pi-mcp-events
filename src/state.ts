@@ -5,6 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { basename, dirname, join } from "node:path";
 import { stableStringify, type SubscriptionSpec, validSubscriptionArguments } from "./config.ts";
 import { formatDelivery, formatPages, readPayloadWithTotal } from "./format.ts";
+import { stringifyJson } from "./json.ts";
 import type { EventOccurrence } from "./subscription.ts";
 
 export const limits = { pageChars: 64 * 1024, inlineChars: 24 * 1024, previewChars: 512, getChars: 8 * 1024, fileBytes: 16 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, files: 1024, freeAfterSweep: 64, quotaWaitMs: 10_000, pending: 4096, subscriptions: 128, seen: 200, acknowledgedPayloads: 200 };
@@ -259,10 +260,10 @@ export class StateStore {
 	flush(): void {
 		if (!this.staged) return;
 		this.prunePayloads(this.staged);
-		let data = `${JSON.stringify(this.staged)}\n`;
+		let data = `${stringifyJson(this.staged)}\n`;
 		let bytes = Buffer.byteLength(data);
 		if (bytes > limits.fileBytes && this.prunePayloads(this.staged, bytes - limits.fileBytes)) {
-			data = `${JSON.stringify(this.staged)}\n`;
+			data = `${stringifyJson(this.staged)}\n`;
 			bytes = Buffer.byteLength(data);
 		}
 		if (bytes > limits.fileBytes || this.staged.pending.length > limits.pending || Object.keys(this.staged.subscriptions).length > limits.subscriptions) throw new Error("mcp-events session quota full; pending events retained; pause source or consume pending pages");

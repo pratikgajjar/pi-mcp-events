@@ -2,6 +2,7 @@
 
 import { expandHome, resolveCwd, resolveRecord, type ServerConfig, type ServerEntry, type SubscriptionSpec, subscriptionKey, unsupportedReason } from "./config.ts";
 import { PiOAuth } from "./auth.ts";
+import { stringifyJson } from "./json.ts";
 import { CLIENT_CAPABILITIES, EVENTS_EXTENSION, HttpTransport, McpClient, RpcError, type RpcMessage, StdioTransport, SUBSCRIPTION_ID, type Transport } from "./rpc.ts";
 import type { StateStore } from "./state.ts";
 
@@ -243,7 +244,7 @@ export class Subscription {
 	}
 
 	get label(): string {
-		const args = Object.keys(this.spec.arguments).length ? ` ${JSON.stringify(this.spec.arguments)}` : "";
+		const args = Object.keys(this.spec.arguments).length ? ` ${stringifyJson(this.spec.arguments)}` : "";
 		return `${this.spec.server}/${this.spec.event}${args}`;
 	}
 
