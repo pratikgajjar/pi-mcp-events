@@ -30,7 +30,7 @@
       "./src/index.ts"
     ],
     "image": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.gif",
-    "video": "https://raw.githubusercontent.com/pratikgajjar/pi-mcp-events/main/assets/demo.mp4"
+    "video": "https://cdn.jsdelivr.net/npm/@pratikgajjar/pi-mcp-events@0.4.1/assets/demo.mp4"
   },
   "files": [
     "src",
