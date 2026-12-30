@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { formatEvents, formatPages } from "../src/format.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { formatDelivery, formatEvents, formatPages, getChars, readPayload } from "../src/format.ts";
 import { persistedReceipts } from "../src/receipt.ts";
 import { cleanStaleLocks, identity, limits, StateStore } from "../src/state.ts";
 const spec = { server: "fixture", event: "changed", arguments: {} };
 const event = (id: string) => ({ eventId: id, name: "changed", data: { id } });
+const oversizedEvent = (id: string, bytes: number) => ({ ...event(id), data: { id, text: "x".repeat(bytes) } });
 function setup(t: TestContext) {
 	const dir = mkdtempSync(join(tmpdir(), "pme-state-"));
 	const path = join(dir, "state.json");
@@ -66,6 +68,139 @@ test("oversized payloads stay stored and mcp-event pages carry a short preview",
 		state.acknowledge(new Set([state.pending[0].id]));
 		assert.deepEqual(state.readPayload("huge", { path: "tail" }), { scope: "path", value: "TAIL-HUGE" });
 	} finally { limits.inlineChars = prior; }
+});
+
+test("delivery uses UTF-8 byte limits for the full envelope and payload size", () => {
+	const occurrence = { ...event("unicode"), data: "界".repeat(8200), cursor: "hidden", _meta: { hidden: true } };
+	const inline = formatDelivery("fixture", "changed", occurrence, Infinity).content;
+	const bytes = Buffer.byteLength(inline);
+	assert(inline.length < limits.inlineChars);
+	assert.equal(formatDelivery("fixture", "changed", occurrence, bytes).content, inline);
+	const preview = formatDelivery("fixture", "changed", occurrence);
+	assert.equal(formatDelivery("fixture", "changed", occurrence, bytes - 1).content, preview.content);
+	assert.match(preview.content, new RegExp(`^<mcp-event server="fixture" name="changed" eventId="unicode" timestamp="" complete="false" size="${Buffer.byteLength(JSON.stringify(occurrence.data))}">\n`));
+	assert.equal(preview.payload, JSON.stringify(occurrence.data));
+	assert.equal(formatDelivery("fixture", "changed", oversizedEvent("ascii", 21_000)).payload, undefined);
+});
+
+test("payload pages budget serialized bytes and preserve escaped and multibyte text across offsets", () => {
+	const value = '\n"\\\u0000界😀'.repeat(1050);
+	assert(value.length < getChars);
+	assert(Buffer.byteLength(JSON.stringify(value)) > getChars);
+	const json = JSON.stringify({ value });
+	for (const path of [undefined, "/value"]) {
+		let offset = 0;
+		let collected = "";
+		for (;;) {
+			const page = readPayload(json, path, offset);
+			assert.equal(page.scope, path ? "path" : undefined);
+			assert(Buffer.byteLength(JSON.stringify(page)) <= getChars);
+			assert.equal(typeof page.text, "string");
+			assert.equal(Buffer.from(page.text!).toString("utf8"), page.text);
+			collected += page.text;
+			if (!page.more) break;
+			assert(page.offset! > offset);
+			offset = page.offset!;
+		}
+		assert.equal(collected, path ? value : json);
+	}
+	const rootString = readPayload(JSON.stringify(value));
+	assert.equal(rootString.more, true);
+	assert(Buffer.byteLength(JSON.stringify(rootString)) <= getChars);
+	assert.deepEqual(readPayload('{"value":"😀終"}', "/value", 0, 1), { scope: "path", text: "😀", more: true, offset: 2 });
+	assert.deepEqual(readPayload('{"value":"😀終"}', "/value", 2, 1), { scope: "path", text: "終", offset: 2 });
+});
+
+test("payload reads validate pagination and only follow own properties and array indexes", () => {
+	const json = '{"nested":{"a/b":{"~key":["zero"]}},"__proto__":{"own":true}}';
+	for (const offset of [-1, 0.5, Infinity, NaN]) assert.throws(() => readPayload(json, undefined, offset), /offset must be an integer >= 0/);
+	for (const limit of [0, -1, 0.5, Infinity, NaN]) assert.throws(() => readPayload(json, undefined, 0, limit), /limit must be an integer >= 1/);
+	assert.deepEqual(readPayload(json, undefined, 0, 1), { text: "{", more: true, offset: 1 });
+	assert.deepEqual(readPayload(json, "/nested/a~1b/~0key/0"), { scope: "path", value: "zero" });
+	assert.deepEqual(readPayload(json, "/__proto__/own"), { scope: "path", value: true });
+	for (const path of ["/toString", "/nested/__proto__", "nested.constructor",
+		"/nested/a~1b/~0key/length", "/nested/a~1b/~0key/01", "/nested/a~1b/~0key/-1", "/nested/a~1b/~0key/1"]) {
+		assert.throws(() => readPayload(json, path), /is not in this payload/);
+	}
+});
+
+test("snapshot byte pressure drops oldest acknowledged payloads and preserves pending data", (t) => {
+	const { state, path } = setup(t);
+	const prior = { ...limits };
+	limits.inlineChars = 128;
+	limits.fileBytes = 24 * 1024;
+	t.after(() => { Object.assign(limits, prior); });
+	for (const [id, size] of [["oldest", 8], ["older", 6], ["recent", 2]] as const) {
+		const [receipt] = state.accept("k", spec, [oversizedEvent(id, size * 1024)], false);
+		state.acknowledge(new Set([receipt.id]));
+	}
+	const [pending] = state.accept("k", spec, [oversizedEvent("pending", 6 * 1024)], false, "c1");
+	const [fresh] = state.accept("k", spec, [oversizedEvent("fresh", 10 * 1024)], false, "c2");
+	assert.equal(state.cursor("k"), "c2");
+	assert.deepEqual(state.pending, [pending, fresh]);
+	assert(Buffer.byteLength(readFileSync(path)) <= limits.fileBytes);
+	for (const id of ["oldest", "older"]) {
+		assert(state.hasSeen("k", id));
+		assert.throws(() => state.readPayload(id), /no stored payload/);
+	}
+	for (const id of ["recent", "pending", "fresh"]) assert.deepEqual(state.readPayload(id, { path: "id" }), { scope: "path", value: id });
+	state.close();
+	const reopened = new StateStore(path);
+	try {
+		assert.deepEqual(reopened.pending, [pending, fresh]);
+		assert.deepEqual(reopened.readPayload("pending", { path: "id" }), { scope: "path", value: "pending" });
+	} finally { reopened.close(); }
+});
+
+test("payload retention follows acknowledgement order even after pending IDs leave the seen window", (t) => {
+	const { state } = setup(t);
+	const prior = { ...limits };
+	limits.inlineChars = 128;
+	limits.acknowledgedPayloads = 2;
+	t.after(() => { Object.assign(limits, prior); });
+	const events = Array.from({ length: limits.seen + 5 }, (_, n) => oversizedEvent(`e${n}`, 300));
+	const receipts = state.accept("k", spec, events, false, "c1");
+	for (const n of [2, 1, 0]) state.acknowledge(new Set([receipts[n].id]));
+	assert.equal(state.hasSeen("k", "e0"), false);
+	state.accept("k", spec, [oversizedEvent("new", 300)], false, "c2");
+	assert.throws(() => state.readPayload("e2"), /no stored payload/);
+	for (const id of ["e0", "e1", "e3", "new"]) assert.deepEqual(state.readPayload(id, { path: "id" }), { scope: "path", value: id });
+});
+
+test("identical stored payloads can share an event ID while different JSON stays ambiguous", (t) => {
+	const { state } = setup(t);
+	const same = oversizedEvent("shared", 25 * 1024);
+	state.accept("filter-a", spec, [same], false);
+	state.accept("filter-b", spec, [same], false);
+	assert.deepEqual(state.readPayload("shared", { path: "id" }), { scope: "path", value: "shared" });
+	assert.deepEqual(state.readPayload("shared", { server: spec.server, path: "id" }), { scope: "path", value: "shared" });
+	state.accept("other-server", { ...spec, server: "other" }, [oversizedEvent("shared", 26 * 1024)], false);
+	assert.throws(() => state.readPayload("shared"), /pass server/);
+	assert.deepEqual(state.readPayload("shared", { server: "other", path: "id" }), { scope: "path", value: "shared" });
+	state.accept("new-endpoint", spec, [oversizedEvent("shared", 27 * 1024)], false);
+	assert.throws(() => state.readPayload("shared", { server: spec.server }), /different stored payloads on server fixture/);
+});
+
+test("legacy snapshots protect pending payloads and resume acknowledged payload retention", (t) => {
+	const { state, path } = setup(t);
+	const [acknowledged, pending] = state.accept("k", spec, [oversizedEvent("delivered", 25 * 1024), oversizedEvent("pending", 25 * 1024)], false);
+	state.acknowledge(new Set([acknowledged.id]));
+	state.close();
+	const saved = JSON.parse(readFileSync(path, "utf8"));
+	for (const payload of Object.values<{ receiptId?: string }>(saved.payloads)) delete payload.receiptId;
+	writeFileSync(path, JSON.stringify(saved));
+	const reopened = new StateStore(path);
+	const prior = limits.acknowledgedPayloads;
+	limits.acknowledgedPayloads = 1;
+	try {
+		assert.deepEqual(reopened.pending, [pending]);
+		assert.deepEqual(reopened.readPayload("delivered", { path: "id" }), { scope: "path", value: "delivered" });
+		const [later] = reopened.accept("k", spec, [oversizedEvent("later", 25 * 1024)], false);
+		reopened.acknowledge(new Set([later.id]));
+		assert.throws(() => reopened.readPayload("delivered"), /no stored payload/);
+		assert.deepEqual(reopened.readPayload("pending", { path: "id" }), { scope: "path", value: "pending" });
+		assert.deepEqual(reopened.readPayload("later", { path: "id" }), { scope: "path", value: "later" });
+	} finally { limits.acknowledgedPayloads = prior; reopened.close(); }
 });
 
 test("cursor and all pending data survive restart without queue consumption", (t) => {
@@ -163,6 +298,16 @@ test("receipt fsync uses a writable transcript handle so Windows FlushFileBuffer
 	}
 });
 
+test("receipt scan accepts a matching entry from a read-only POSIX transcript", { skip: process.platform === "win32" }, (t) => {
+	const { state, dir } = setup(t);
+	state.accept("k", spec, [event("one")], false, "c1");
+	const receipt = state.pending[0], transcript = join(dir, "session.jsonl");
+	const entry = { type: "custom_message", customType: "mcp-event", details: { receiptId: receipt.id }, content: receipt.content };
+	writeFileSync(transcript, `${JSON.stringify({ type: "session", id: "s" })}\n${JSON.stringify(entry)}\n`);
+	chmodSync(transcript, 0o444);
+	assert.deepEqual([...persistedReceipts(transcript, "s", state.pending)], [receipt.id]);
+});
+
 test("receipt requires exact complete disk entry, matching session, and not just message_end", (t) => {
 	const { state, dir } = setup(t);
 	state.accept("k", spec, [event("one")], false, "c1");
@@ -240,11 +385,34 @@ test("slot sweep evicts oldest cursor-only state, never pending or runtime inten
 	} finally { limits.files = files; limits.freeAfterSweep = free; }
 });
 
+test("payload-only state survives close and reopen and is evictable when slots fill", (t) => {
+	const { state, path, dir } = setup(t);
+	const [receipt] = state.accept("k", spec, [oversizedEvent("delivered", 25 * 1024)], false);
+	state.acknowledge(new Set([receipt.id]));
+	state.close();
+	assert(existsSync(path));
+	const reopened = new StateStore(path);
+	try {
+		assert.deepEqual(reopened.pending, []);
+		assert.deepEqual(reopened.intents, []);
+		assert.deepEqual(reopened.readPayload("delivered", { path: "id" }), { scope: "path", value: "delivered" });
+	} finally { reopened.close(); }
+
+	const prior = limits.files;
+	limits.files = 1;
+	try {
+		const admitted = new StateStore(join(dir, "new.json"));
+		admitted.close();
+		assert.deepEqual(admitted.evicted, ["state"]);
+		assert.equal(existsSync(path), false);
+	} finally { limits.files = prior; }
+});
+
 test("summarize shows top-level fields on one line", async () => {
 	const { summarize, collapsedSummary, expandedEventText, colorExpandedLine, getCallLabel, getResultSummary } = await import("../src/index.ts");
 	const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
 	const paint = { fg: (_token: string, text: string) => `\x1b[31m${text}\x1b[0m` };
-	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build failed · n: 2");
+	assert.equal(summarize({ from: "fixture/ci", text: "build\nfailed", n: 2 }, 200), "from: fixture/ci · text: build\\u000afailed · n: 2");
 	assert.equal(summarize({ text: "x".repeat(50) }, 20).length, 20);
 	const whole = `<mcp-event server="ci" name="run.finished" eventId="1" timestamp="">\n{"summary":"ok"}\n</mcp-event>`;
 	assert.equal(collapsedSummary(whole), "summary: ok");
@@ -252,8 +420,8 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.match(collapsedSummary(preview), /^preview · 32 KB · incomplete · repo: pratikgajjar\/pi-mcp-events/);
 	assert.equal(collapsedSummary(preview).includes("\n"), false);
 	assert.equal(expandedEventText(preview), preview);
-	assert.equal(expandedEventText("x".repeat(4010)).endsWith("…"), true);
-	assert.equal(expandedEventText("x".repeat(4010)).length, 4001);
+	assert.equal(expandedEventText("x".repeat(4010)), `${"x".repeat(4000)}…`);
+	assert.equal(expandedEventText("x\x1by", 2), "x…");
 	const open = `<mcp-event server="ci" name="run.finished" eventId="run-418" timestamp="t" complete="false" size="32773">`;
 	assert.equal(stripTerminalSequences(colorExpandedLine(open, paint)), open);
 	assert.equal(stripTerminalSequences(colorExpandedLine("</mcp-event>", paint)), "</mcp-event>");
@@ -262,4 +430,48 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.equal(getCallLabel({ eventId: "run-418", path: "failures" }), "run-418 · failures");
 	assert.equal(getResultSummary({ value: [{ name: "a" }, { name: "b" }, { name: "c" }] }), `↳ 3 items · ${JSON.stringify([{ name: "a" }, { name: "b" }, { name: "c" }]).length} B`);
 	assert.equal(getResultSummary({ text: "x".repeat(8192), more: true }, 32773), "↳ 8.0 KB of 32 KB · more");
+});
+
+test("message renderer escapes terminal controls before coloring collapsed and expanded events", async () => {
+	const { default: extension } = await import("../src/index.ts");
+	const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
+	type Renderer = Parameters<ExtensionAPI["registerMessageRenderer"]>[1];
+	let renderer: Renderer | undefined;
+	extension({
+		on() {}, registerTool() {}, registerCommand() {},
+		registerMessageRenderer(_type: string, render: Renderer) { renderer = render; },
+	} as unknown as ExtensionAPI);
+	assert(renderer);
+	const theme = {
+		fg: (_token: string, text: string) => `\x1b[31m${text}\x1b[0m`,
+		bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
+	} as Parameters<Renderer>[2];
+	const server = "fixture\x07";
+	const name = "changed\n\r\t";
+	const content = formatDelivery(server, name, {
+		eventId: "id\x1b[2J",
+		name,
+		data: { "key\x1b[2J": "value\x00\x07\x7f\x80\x9b\x9f", tail: "x".repeat(4100) },
+	}).content;
+	const message = { role: "custom" as const, customType: "mcp-event", content, display: true, timestamp: 0,
+		details: { server, event: name, mode: "push" } };
+	const render = (expanded: boolean) => {
+		const options = { expanded, outputPad: 0 } as Parameters<Renderer>[1];
+		const lines = renderer!(message, options, theme)!.render(5000);
+		assert(lines.some((line) => line.includes("\x1b[31m")));
+		assert(lines.every((line) => !line.includes("\x1b[2J")));
+		const visible = lines.map((line) => stripTerminalSequences(line).trimEnd());
+		for (const line of visible) assert.doesNotMatch(line, /[\x00-\x1f\x7f-\x9f]/);
+		assert.match(visible[0], /fixture\\u0007 · changed\\u000a\\u000d\\u0009/);
+		return visible.slice(1).map((line) => line.slice(2));
+	};
+	const collapsed = render(false);
+	assert.equal(collapsed.length, 1);
+	assert.match(collapsed[0], /^key\\u001b\[2J: value\\u0000\\u0007\\u007f\\u0080\\u009b\\u009f/);
+	const escaped = content
+		.replace("fixture\x07", "fixture\\u0007")
+		.replace("changed\n\r\t", "changed\\u000a\\u000d\\u0009")
+		.replace("id\x1b", "id\\u001b")
+		.replace("\x7f\x80\x9b\x9f", "\\u007f\\u0080\\u009b\\u009f");
+	assert.equal(render(true).join("\n"), `${escaped.slice(0, 4000)}…`);
 });
