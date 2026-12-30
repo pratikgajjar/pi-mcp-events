@@ -117,12 +117,13 @@ test("loadSubscriptions validates entries", () => {
 
 test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and keeps the fallback", () => {
 	const { agentDir } = setup();
+	const secretLikeValue = "sk-test-malformed-arguments-7d9f62";
 	writeFileSync(
 		join(agentDir, "mcp-events.json"),
 		JSON.stringify({
 			subscriptions: [
 				{ server: "inbox", event: "message.received", arguments: { include_text: true }, delivery: "poll", maxAgeMs: 5000 },
-				{ server: "inbox", event: "bad.delivery", delivery: "sse", arguments: ["nope"], maxAgeMs: "5000" },
+				{ server: "inbox", event: "bad.delivery", delivery: "sse", arguments: [secretLikeValue], maxAgeMs: "5000" },
 				{ server: "docs", event: "changed" },
 			],
 		}),
@@ -152,7 +153,8 @@ test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and k
 		maxAgeMs: undefined,
 	});
 	assert.equal(warnings.length, 3);
-	assert.match(warnings[0], /inbox\/bad\.delivery: invalid arguments \["nope"\]; using \{\}/);
+	assert.match(warnings[0], /inbox\/bad\.delivery: invalid arguments; using \{\}/);
+	assert.ok(!warnings.some((warning) => warning.includes(secretLikeValue)));
 	assert.match(warnings[1], /inbox\/bad\.delivery: invalid delivery "sse"; expected "push" or "poll"; using default/);
 	assert.match(warnings[2], /inbox\/bad\.delivery: invalid maxAgeMs "5000"; expected a number; ignoring/);
 });

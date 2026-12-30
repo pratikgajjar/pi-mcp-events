@@ -102,11 +102,11 @@ test("invalid subscription fields warn in mcp-events.log and the session UI", { 
 	const session = await startSession();
 	try {
 		const warnings = session.notes.filter((n) => n.level === "warning").map((n) => n.text).join("\n");
-		assert.match(warnings, /off\/message.received: invalid arguments "nope"/);
+		assert.match(warnings, /off\/message\.received: invalid arguments; using \{\}/);
 		assert.match(warnings, /off\/message.received: invalid delivery "sse"/);
 		assert.match(warnings, /off\/message.received: invalid maxAgeMs "9"/);
 		const log = readFileSync(join(agentDir, "mcp-events.log"), "utf8");
-		assert.match(log, /off\/message.received: invalid arguments "nope"/);
+		assert.match(log, /off\/message\.received: invalid arguments; using \{\}/);
 		assert.match(log, /off\/message.received: invalid delivery "sse"/);
 		assert.match(log, /off\/message.received: invalid maxAgeMs "9"/);
 	} finally {

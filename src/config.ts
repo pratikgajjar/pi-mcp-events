@@ -206,7 +206,7 @@ export function loadSubscriptions(agentDir: string): { subscriptions: Subscripti
 		let args: Record<string, unknown> = {};
 		if (s.arguments !== undefined) {
 			if (s.arguments && typeof s.arguments === "object" && !Array.isArray(s.arguments)) args = s.arguments;
-			else warnings.push(invalidFieldWarning(path, i, s.server, s.event, "arguments", s.arguments, "using {}"));
+			else warnings.push(`${path}: subscriptions[${i}] ${s.server}/${s.event}: invalid arguments; using {}`);
 		}
 		let delivery: "push" | "poll" | undefined;
 		if (s.delivery !== undefined) {
