@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.1]
+
+- `mcp_events_get` shows a compact call row, a one-line collapsed size summary with item count or pagination when applicable, and highlighted JSON when expanded.
+- `mcp_events_subscribe` shows a compact server/event call row and a one-line push or poll confirmation.
+- `pi.video` uses the jsDelivr npm URL, which serves `demo.mp4` as `video/mp4`.
+- The `poll: honors cursor and hasMore` test checks requested delays directly, avoiding flaky wall-clock checks on Windows.
+- Warnings for invalid `arguments` in `mcp-events.json` omit the raw value.
+- Subscription keys handle deeply nested arguments without overflowing the stack.
+
 ## [0.4.0]
 
 - Events up to 24 KiB are delivered whole as one `<mcp-event>` with compact JSON. Larger payloads stay stored locally; the session gets a short incomplete preview (`complete="false"` and the total size) and can read the rest with `mcp_events_get`. A path read reports `scope: "path"`.
