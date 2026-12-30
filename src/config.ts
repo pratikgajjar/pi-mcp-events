@@ -220,6 +220,21 @@ export function subscriptionKey(s: { server: string; event: string; arguments?: 
 	return `${s.server} ${s.event} ${stableStringify(s.arguments ?? {})}`;
 }
 
+const maxArgumentDepth = 512;
+
+export function validSubscriptionArguments(value: unknown): value is Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const pending = [{ value, depth: 1 }];
+	while (pending.length) {
+		const { value, depth } = pending.pop()!;
+		if (depth > maxArgumentDepth) return false;
+		for (const child of Object.values(value)) {
+			if (child && typeof child === "object") pending.push({ value: child, depth: depth + 1 });
+		}
+	}
+	return true;
+}
+
 function describeValue(value: unknown): string {
 	try {
 		return JSON.stringify(value) ?? String(value);
@@ -251,7 +266,7 @@ export function loadSubscriptions(agentDir: string): { subscriptions: Subscripti
 		}
 		let args: Record<string, unknown> = {};
 		if (s.arguments !== undefined) {
-			if (s.arguments && typeof s.arguments === "object" && !Array.isArray(s.arguments)) args = s.arguments;
+			if (validSubscriptionArguments(s.arguments)) args = s.arguments;
 			else warnings.push(`${path}: subscriptions[${i}] ${s.server}/${s.event}: invalid arguments; using {}`);
 		}
 		let delivery: "push" | "poll" | undefined;

@@ -81,20 +81,11 @@ export interface PayloadPage {
 	offset?: number;
 }
 
-export function selectedText(json: string, path?: string): string {
-	let value: unknown = JSON.parse(json);
-	if (path) {
-		const parts = path.startsWith("/") ? path.slice(1).split("/").map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~")) : path.split(".").filter(Boolean);
-		for (const part of parts) {
-			if (value == null || typeof value !== "object") throw new Error(`path ${path} is not in this payload`);
-			value = (value as Record<string, unknown>)[part];
-		}
-		if (value === undefined) throw new Error(`path ${path} is not in this payload`);
-	}
-	return typeof value === "string" && path ? value : safeJson(value);
+export function readPayload(json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
+	return readPayloadWithTotal(json, path, offset, limit).page;
 }
 
-export function readPayload(json: string, path?: string, offset = 0, limit = getChars): PayloadPage {
+export function readPayloadWithTotal(json: string, path?: string, offset = 0, limit = getChars): { page: PayloadPage; total?: number } {
 	if (!Number.isInteger(offset) || offset < 0) throw new Error("offset must be an integer >= 0");
 	if (!Number.isInteger(limit) || limit < 1) throw new Error("limit must be an integer >= 1");
 
@@ -113,7 +104,7 @@ export function readPayload(json: string, path?: string, offset = 0, limit = get
 	const scope = path ? { scope: "path" as const } : {};
 	const whole = { ...scope, value };
 	if (offset === 0 && Buffer.byteLength(JSON.stringify(value)) <= limit
-		&& Buffer.byteLength(JSON.stringify(whole)) <= getChars) return whole;
+		&& Buffer.byteLength(JSON.stringify(whole)) <= getChars) return { page: whole };
 
 	const text = typeof value === "string" && path ? value : safeJson(value);
 	// Leave room for the JSON wrapper and continuation. Offsets are UTF-16 indexes into text.
@@ -126,9 +117,12 @@ export function readPayload(json: string, path?: string, offset = 0, limit = get
 		if (encodedRemaining < 0) break;
 		next += char.length;
 	}
-	return {
-		...scope,
-		text: text.slice(offset, next),
-		...(next < text.length ? { more: true as const, offset: next } : offset > 0 ? { offset } : {}),
-	};
+	const page: PayloadPage = { ...scope, text: text.slice(offset, next) };
+	if (next < text.length) {
+		page.more = true;
+		page.offset = next;
+		return { page, total: Buffer.byteLength(text) };
+	}
+	if (offset > 0) page.offset = offset;
+	return { page };
 }

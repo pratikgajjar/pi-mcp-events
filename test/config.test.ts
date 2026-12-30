@@ -191,6 +191,20 @@ test("loadSubscriptions warns on invalid delivery, arguments, and maxAgeMs and k
 	assert.match(warnings[2], /inbox\/bad\.delivery: invalid maxAgeMs "5000"; expected a number; ignoring/);
 });
 
+test("loadSubscriptions warns without logging deeply nested arguments", () => {
+	const { agentDir } = setup();
+	const depth = 3600;
+	const secret = "deep-argument-value";
+	const args = '{"next":['.repeat(depth) + JSON.stringify(secret) + "]}".repeat(depth);
+	writeFileSync(join(agentDir, "mcp-events.json"), `{"subscriptions":[{"server":"inbox","event":"changed","arguments":${args}}]}`);
+	const { subscriptions, warnings, errors } = loadSubscriptions(agentDir);
+	assert.deepEqual(errors, []);
+	assert.deepEqual(Object.keys(subscriptions[0].arguments), []);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /inbox\/changed: invalid arguments; using \{\}/);
+	assert.ok(!warnings[0].includes(secret));
+});
+
 test("ServerPool.resolveName accepts pi's mcp__ form and - or _", async () => {
 	const { ServerPool } = await import("../src/subscription.ts");
 	const servers = new Map([["my-inbox", { name: "my-inbox", config: { command: "x" }, source: "user" }]]);

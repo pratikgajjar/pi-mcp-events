@@ -176,9 +176,38 @@ test("identical stored payloads can share an event ID while different JSON stays
 	assert.deepEqual(state.readPayload("shared", { server: spec.server, path: "id" }), { scope: "path", value: "shared" });
 	state.accept("other-server", { ...spec, server: "other" }, [oversizedEvent("shared", 26 * 1024)], false);
 	assert.throws(() => state.readPayload("shared"), /pass server/);
+	assert.throws(() => state.readPayloadWithTotal("shared", { limit: 20 }), /pass server/);
 	assert.deepEqual(state.readPayload("shared", { server: "other", path: "id" }), { scope: "path", value: "shared" });
 	state.accept("new-endpoint", spec, [oversizedEvent("shared", 27 * 1024)], false);
-	assert.throws(() => state.readPayload("shared", { server: spec.server }), /different stored payloads on server fixture/);
+	assert.throws(() => state.readPayloadWithTotal("shared", { server: spec.server, limit: 20 }), /different stored payloads on server fixture/);
+});
+
+test("new deeply nested intents are rejected before they can block later writes", (t) => {
+	const { state } = setup(t);
+	const depth = 3600;
+	const args = JSON.parse('{"next":'.repeat(depth) + '"private value"' + "}".repeat(depth));
+	assert.throws(() => state.setIntent("deep", { ...spec, arguments: args }, true), { message: "invalid subscription arguments" });
+	state.setIntent("normal", spec, true);
+	state.accept("normal", spec, [event("next")], false, "new-cursor");
+	assert.deepEqual(state.intents.map((intent) => intent.key), ["normal"]);
+	assert.equal(state.cursor("normal"), "new-cursor");
+});
+
+test("previously saved deeply nested intents do not block later writes", (t) => {
+	const { state, path } = setup(t);
+	state.close();
+	const depth = 3600;
+	const args = '{"next":'.repeat(depth) + "0" + "}".repeat(depth);
+	writeFileSync(path, `{"version":2,"subscriptions":{"deep":{"seen":[],"cursor":null,"active":true,"spec":{"server":"fixture","event":"changed","arguments":${args}}}},"pending":[]}`);
+	const reopened = new StateStore(path);
+	try {
+		const [saved] = reopened.intents;
+		reopened.setIntent(saved.key, saved.spec, true);
+		reopened.setIntent("normal", spec, true);
+		reopened.accept("normal", spec, [event("next")], false, "new-cursor");
+		assert.equal(reopened.cursor("normal"), "new-cursor");
+		assert.ok(readFileSync(path, "utf8").includes(args));
+	} finally { reopened.close(); }
 });
 
 test("legacy snapshots protect pending payloads and resume acknowledged payload retention", (t) => {
@@ -428,7 +457,8 @@ test("summarize shows top-level fields on one line", async () => {
 	assert.equal(stripTerminalSequences(colorExpandedLine("… mcp_events_get for more", paint)), "… mcp_events_get for more");
 	assert.notEqual(colorExpandedLine(open, paint), open);
 	assert.equal(getCallLabel({ eventId: "run-418", path: "failures" }), "run-418 · failures");
-	assert.equal(getResultSummary({ value: [{ name: "a" }, { name: "b" }, { name: "c" }] }), `↳ 3 items · ${JSON.stringify([{ name: "a" }, { name: "b" }, { name: "c" }]).length} B`);
+	assert.equal(getResultSummary({ value: ["😀", "界"] }), "↳ 2 items · 14 B");
+	assert.equal(getResultSummary({ text: "😀", more: true }, 7), "↳ 4 B of 7 B · more");
 	assert.equal(getResultSummary({ text: "x".repeat(8192), more: true }, 32773), "↳ 8.0 KB of 32 KB · more");
 });
 
